@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import ir.claudeai.PluginLog
+import ir.claudeai.settings.LocalProvider
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -39,6 +40,7 @@ class LocalModelClient(baseUrl: String, private val apiKey: String?, private val
             add("messages", messages)
             if (tools != null && tools.size() > 0) add("tools", tools)
             addProperty("stream", false)
+            addProperty("max_tokens", 8192)
         }
         PluginLog.debug("local-agent", "chat model=$model messages=${messages.size()} tools=${tools?.size() ?: 0}")
         val req = request("/chat/completions")
@@ -58,37 +60,81 @@ class LocalModelClient(baseUrl: String, private val apiKey: String?, private val
         return b
     }
 
-    private fun send(req: HttpRequest, toolsSent: Boolean): String {
-        val future = http.sendAsync(req, HttpResponse.BodyHandlers.ofString())
-        val resp = try {
-            future.get()
-        } catch (e: InterruptedException) {
-            future.cancel(true)
-            throw e
-        } catch (e: CancellationException) {
-            throw InterruptedException("cancelled")
-        } catch (e: ExecutionException) {
-            val c = e.cause ?: e
-            val uri = req.uri()
-            val hp = "${uri.host}:${if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80}"
-            throw LocalModelException(
-                if (c is java.net.http.HttpTimeoutException) "Request to $hp timed out after ${timeoutSec}s"
-                else if (c is IOException) "Cannot reach $hp (${c.javaClass.simpleName}: ${c.message ?: "connection failed"})"
-                else "Request to $hp failed: ${c.message ?: c.javaClass.simpleName}",
-            )
-        }
-        val code = resp.statusCode()
-        val body = resp.body().orEmpty()
-        if (code !in 200..299) {
-            throw LocalModelException(
-                "HTTP $code: ${body.take(300)}",
-                toolsUnsupported = code in 400..499 && toolsSent && body.contains("tool", ignoreCase = true),
-            )
-        }
-        return body
-    }
+    private fun send(req: HttpRequest, toolsSent: Boolean): String = sendBlocking(http, req, timeoutSec, toolsSent)
 
     companion object {
+        /** Anthropic Messages base for Claude Code (it appends /v1/messages itself). */
+        fun anthropicBase(p: LocalProvider): String {
+            p.anthropicUrl.trim().takeIf { it.isNotEmpty() }?.let { return it.trimEnd('/') }
+            val u = p.baseUrl.trim().trimEnd('/')
+            return when {
+                u.endsWith("/inference/v1") -> u.removeSuffix("/inference/v1") + "/inference/anthropic"
+                u.endsWith("/v1") -> u.removeSuffix("/v1")
+                else -> u
+            }
+        }
+
+        /** Blocking test of an Anthropic Messages endpoint. Returns the model's short reply. Never call on the EDT. */
+        fun testAnthropic(base: String, apiKey: String?, model: String, timeoutSec: Int): String {
+            val b = base.trim().trimEnd('/')
+            val client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .apply { if (isLocalHost(runCatching { URI(b).host }.getOrNull())) proxy(HttpClient.Builder.NO_PROXY) }
+                .build()
+            val key = apiKey?.takeIf { it.isNotBlank() } ?: "local"
+            val payload = JsonObject().apply {
+                addProperty("model", model)
+                addProperty("max_tokens", 16)
+                add("messages", JsonArray().apply {
+                    add(JsonObject().apply { addProperty("role", "user"); addProperty("content", "Reply with OK") })
+                })
+            }
+            val req = HttpRequest.newBuilder(URI.create("$b/v1/messages"))
+                .timeout(Duration.ofSeconds(timeoutSec.toLong().coerceAtLeast(1)))
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .header("x-api-key", key)
+                .header("Authorization", "Bearer $key")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+                .build()
+            val body = sendBlocking(client, req, timeoutSec, false)
+            return runCatching {
+                val arr = JsonParser.parseString(body).asJsonObject.getAsJsonArray("content")
+                arr.firstOrNull { it.isJsonObject && it.asJsonObject.get("text")?.isJsonPrimitive == true }
+                    ?.asJsonObject?.get("text")?.asString
+            }.getOrNull()?.trim()?.take(80)?.ifEmpty { null } ?: "(empty)"
+        }
+
+        private fun sendBlocking(http: HttpClient, req: HttpRequest, timeoutSec: Int, toolsSent: Boolean): String {
+            val future = http.sendAsync(req, HttpResponse.BodyHandlers.ofString())
+            val resp = try {
+                future.get()
+            } catch (e: InterruptedException) {
+                future.cancel(true)
+                throw e
+            } catch (e: CancellationException) {
+                throw InterruptedException("cancelled")
+            } catch (e: ExecutionException) {
+                val c = e.cause ?: e
+                val uri = req.uri()
+                val hp = "${uri.host}:${if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80}"
+                throw LocalModelException(
+                    if (c is java.net.http.HttpTimeoutException) "Request to $hp timed out after ${timeoutSec}s"
+                    else if (c is IOException) "Cannot reach $hp (${c.javaClass.simpleName}: ${c.message ?: "connection failed"})"
+                    else "Request to $hp failed: ${c.message ?: c.javaClass.simpleName}",
+                )
+            }
+            val code = resp.statusCode()
+            val body = resp.body().orEmpty()
+            if (code !in 200..299) {
+                throw LocalModelException(
+                    "HTTP $code: ${body.take(300)}",
+                    toolsUnsupported = code in 400..499 && toolsSent && body.contains("tool", ignoreCase = true),
+                )
+            }
+            return body
+        }
+
         fun isValidUrl(url: String): Boolean {
             val u = url.trim()
             if (!(u.startsWith("http://", true) || u.startsWith("https://", true))) return false

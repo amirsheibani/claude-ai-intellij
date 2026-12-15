@@ -16,6 +16,7 @@
     guardEnabled: true,
     gateway: { enabled: false, configured: false, host: "" },
     localAgents: { enabled: false, configured: false, providers: [] },
+    mainProvider: { active: "", model: "", providers: [] },
     autoFollow: true,
     ctx: null,
     account: null,
@@ -1352,8 +1353,26 @@
     G.model = m || "";
     const e = models().find((x) => x[0] === G.model);
     $("ddModel").querySelector(".lbl").textContent = e ? e[1].replace(/ \((latest|آخرین نسخه)\)$/, "") : modelLabel(G.model);
-    if (notify) toIde({ type: "setModel", value: G.model });
+    if (notify) {
+      if (G.mainProvider.active) toIde({ type: "setMainProvider", value: "" });
+      toIde({ type: "setModel", value: G.model });
+    }
+    setMainProviderUi();
     renderInfo();
+  }
+  function setMainProviderUi() {
+    const mp = G.mainProvider, b = $("ddModel"), lbl = b.querySelector(".lbl");
+    b.classList.toggle("local", !!mp.active);
+    if (mp.active) {
+      lbl.textContent = "local · " + (mp.model || mp.active);
+      lbl.style.direction = "ltr";
+      lbl.style.unicodeBidi = "isolate";
+    } else {
+      lbl.style.direction = "";
+      lbl.style.unicodeBidi = "";
+      const e = models().find((x) => x[0] === G.model);
+      lbl.textContent = e ? e[1].replace(/ \((latest|آخرین نسخه)\)$/, "") : modelLabel(G.model);
+    }
   }
   function setEffort(v, notify) {
     G.effort = v || "";
@@ -1380,8 +1399,11 @@
     if (!b) return;
     const names = (g.providers || []).map((x) => x.name).join(", ");
     b.classList.toggle("on", !!g.enabled);
+    b.classList.toggle("suppressed", !!g.suppressed);
     b.querySelector(".lbl").textContent = g.enabled ? "LA" : "";
-    b.title = !g.configured
+    b.title = g.suppressed
+      ? tr("Local sub-agents are off while a local model is the main model", "تا وقتی یک مدل لوکال مدل اصلی است، زیرعامل‌های لوکال غیرفعال‌اند")
+      : !g.configured
       ? tr("Local models: add a provider in Settings first", "مدل‌های لوکال: ابتدا یک provider در تنظیمات اضافه کنید")
       : g.enabled
         ? tr("Local sub-agents: on (" + names + ") · click to turn off", "زیرعامل‌های لوکال: فعال (" + names + ") · برای خاموش کردن کلیک کنید")
@@ -1499,7 +1521,7 @@
     return $(id);
   }
   function modelMenu(anchor) {
-    const items = models().map((m) => ({ label: m[1], desc: m[2], checked: G.model === m[0], onClick: () => setModel(m[0], true) }));
+    const items = models().map((m) => ({ label: m[1], desc: m[2], checked: !G.mainProvider.active && G.model === m[0], onClick: () => setModel(m[0], true) }));
     items.push({ sep: true }, { header: tr("Pick a specific version", "انتخاب نسخهٔ مشخص") });
     MODEL_FAMILIES.forEach(([fam, versions]) => {
       const hasCurrent = versions.some((v) => v[0] === G.model);
@@ -1509,6 +1531,16 @@
       if (open) versions.forEach((v) => items.push({ label: v[1], desc: v[0], cls: "ver", checked: G.model === v[0], onClick: () => setModel(v[0], true) }));
     });
     if (G.model && !allModels().some((m) => m[0] === G.model)) items.push({ label: G.model, checked: true });
+    items.push({ sep: true }, { header: tr("Local models", "مدل‌های لوکال") });
+    const mp = G.mainProvider;
+    (mp.providers || []).forEach((x) => items.push({
+      label: "local · " + x.name + "/" + (x.model || "?"),
+      cls: "file",
+      checked: mp.active === x.name,
+      onClick: () => toIde({ type: "setMainProvider", value: x.name }),
+    }));
+    if (!(mp.providers || []).length) items.push({ label: tr("Add a local provider in Settings", "یک provider لوکال را در تنظیمات اضافه کنید"), onClick: () => toIde({ type: "settings" }) });
+    else items.push({ label: "Claude", checked: !mp.active, onClick: () => toIde({ type: "setMainProvider", value: "" }) });
     items.push({ sep: true }, { header: tr("Other model", "مدل دیگر") }, {
       input: {
         placeholder: tr("Model ID, e.g. claude-opus-5-5, then Enter", "شناسهٔ مدل، مثلاً claude-opus-5-5 و Enter"),
@@ -2171,6 +2203,8 @@
           setGatewayUi();
           G.localAgents = p.localAgents || { enabled: false, configured: false, providers: [] };
           setLocalAgentsUi();
+          G.mainProvider = p.mainProvider || { active: "", model: "", providers: [] };
+          setMainProviderUi();
           document.body.classList.toggle("light", !p.dark);
           renderInfo();
           renderCtx();
@@ -2296,6 +2330,18 @@
             notice(c, null, p.enabled
               ? tr("Local sub-agents on: Claude can delegate subtasks to " + names + ". Applies from the next message.", "زیرعامل‌های لوکال فعال شد: Claude می‌تواند زیرکارها را به " + names + " بسپارد. از پیام بعدی اعمال می‌شود.")
               : tr("Local sub-agents off. Applies from the next message.", "زیرعامل‌های لوکال خاموش شد. از پیام بعدی اعمال می‌شود."));
+          }
+          break;
+        }
+        case "mainProvider": {
+          const was = G.mainProvider.active;
+          G.mainProvider = p;
+          setMainProviderUi();
+          const c = chat();
+          if (c && was !== p.active) {
+            notice(c, null, p.active
+              ? tr("Main model: local \u2066" + p.active + "/" + p.model + "\u2069. Claude is not used; the next message starts a new session.", "مدل اصلی: لوکال \u2066" + p.active + "/" + p.model + "\u2069. از Claude استفاده نمی‌شود؛ پیام بعدی یک session تازه شروع می‌کند.")
+              : tr("Main model: Claude again. The next message starts a new session.", "مدل اصلی دوباره Claude شد. پیام بعدی یک session تازه شروع می‌کند."));
           }
           break;
         }
@@ -2522,6 +2568,7 @@
     setGuardUi();
     setGatewayUi();
     setLocalAgentsUi();
+    setMainProviderUi();
     guardTabCount(G.guard);
     // Views that build their skeleton once are rebuilt in the new language on the next render.
     skillsBuilt = guardBuilt = logBuilt = false;

@@ -59,6 +59,39 @@ claude CLI (Opus) ──tools/call local_agent──► IdeMcpServer (127.0.0.1,
 - **نتیجه برای Claude:** با `[local agent provider/model · N steps]` شروع می‌شود و فهرست فایل‌های تغییرکرده را هم دارد، تا Claude آن‌ها را بررسی کند.
 - **Stop:** فراخوانی MCP لغو می‌شود، thread اجرا interrupt می‌شود و درخواست HTTP هم cancel می‌شود.
 
+## مدل اصلی لوکال (به‌جای Claude)
+
+وقتی به محدودیت Claude می‌خورید یا به هر دلیل دیگری، می‌توانید پروسهٔ `claude` را مستقیم روی یک provider لوکال اجرا کنید. ابزارها، مجوزها، diff و تب‌ها همان می‌مانند و فقط مدل عوض می‌شود. شرطش این است که سرور **API پیام‌های Anthropic** را داشته باشد:
+
+| سرور | Base URL (OpenAI، برای زیرعامل) | آدرس Anthropic (خودکار) |
+|------|------|------|
+| Ollama ≥ 0.14 | `http://localhost:11434/v1` | `http://localhost:11434` |
+| Magnitude | `http://127.0.0.1:10100/inference/v1` | `http://127.0.0.1:10100/inference/anthropic` |
+
+- **انتخاب:** از منوی مدل در چت، بخش «مدل‌های لوکال»، یا از Settings › Local models › Main model. اگر آدرس Anthropic خودکار درست حدس زده نشود، ستون «Anthropic URL» را پر کنید.
+- **آزمایش:** دکمهٔ **Test Anthropic API** یک درخواست کوچک به `{anthropic}/v1/messages` می‌فرستد.
+- **env:** `GatewayEnv.overrides()` این متغیرها را می‌سازد و این حالت بر Gateway اولویت دارد:
+  - `ANTHROPIC_BASE_URL`
+  - `ANTHROPIC_AUTH_TOKEN`: کلید provider، یا `local` اگر کلید نداشته باشد
+  - `ANTHROPIC_API_KEY`: خالی
+  - `ANTHROPIC_MODEL`، `ANTHROPIC_SMALL_FAST_MODEL`، `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` و `CLAUDE_CODE_SUBAGENT_MODEL`: همه برابر مدل پیش‌فرض provider
+
+  `--model` هم همان مدل گذاشته می‌شود.
+- **زیرعامل‌ها:** در این حالت ابزار `local_agent` و بند راهنمایش حذف می‌شوند، و دکمهٔ `LA` کم‌رنگ (`suppressed`) نشان داده می‌شود.
+- **session:** با هر تغییر مدل اصلی، یا ویرایش provider فعال در تنظیمات، session همهٔ چت‌ها reset می‌شود (`gatewayChanged()`).
+- **توصیه:** یک مدل کدنویسی قوی و context بزرگ انتخاب کنید (برای Ollama، `OLLAMA_CONTEXT_LENGTH=32768` یا بیشتر). برای Magnitude شناسهٔ دقیق مدل را از Test connection بردارید.
+- **محدودیت:** providerهایی که فقط API OpenAI دارند در این حالت کار نمی‌کنند، ولی به‌عنوان زیرعامل کار می‌کنند.
+
+<div dir="ltr">
+
+```
+model menu "local · name/model" ──► toIde {type:"setMainProvider", value:name}
+   ──► ChatPanel: validate name ──► settings.mainProvider ──► gatewayChanged() + post("mainProvider")
+ClaudeCliRunner.send() ──► GatewayEnv.mainLocal() ──► env ANTHROPIC_* → local server, --model <default>
+```
+
+</div>
+
 ## امنیت
 
 - خواندن فقط داخل `project.basePath` مجاز است (مسیر canonical بررسی می‌شود). قانون `secrets-read` در Guard فایل‌هایی مثل `.env` و کلیدهای SSH را مسدود می‌کند.
@@ -77,7 +110,8 @@ claude CLI (Opus) ──tools/call local_agent──► IdeMcpServer (127.0.0.1,
 | `settings/ClaudeAiSettings.kt` | `localAgentsEnabled`، `localProviders` (`LocalProvider`)، `localAgentMaxSteps` و `localAgentTimeoutSec` |
 | `settings/LocalProviderSecret.kt` | کلید هر provider در PasswordSafe |
 | `settings/ClaudeAiConfigurable.kt` | گروه Local models: جدول providerها، کلید، Test connection، قدم‌ها و timeout |
-| `cli/LocalModelClient.kt` | کلاینت `java.net.http` برای `/models` و `/chat/completions`، قابل لغو |
+| `cli/LocalModelClient.kt` | کلاینت `java.net.http` برای `/models` و `/chat/completions`، قابل لغو؛ `anthropicBase()` و `testAnthropic()` |
+| `cli/GatewayEnv.kt` | `mainLocal()` و env حالت مدل اصلی لوکال |
 | `cli/LocalAgentRunner.kt` | حلقهٔ agent، ابزارها، Guard، مجوز و اعمال ویرایش |
 | `cli/ClaudeCliRunner.kt` | بند راهنمای `local_agent` در `--append-system-prompt` |
 | `ide/IdeTools.kt` | تعریف و اجرای ابزار `local_agent` و ارسال رویدادها |

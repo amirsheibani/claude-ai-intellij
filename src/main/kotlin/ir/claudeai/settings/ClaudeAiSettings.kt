@@ -57,6 +57,8 @@ class ClaudeAiSettings : PersistentStateComponent<ClaudeAiSettings.State> {
         var localAgentsEnabled: Boolean = false
         @get:XCollection(style = XCollection.Style.v2)
         var localProviders: MutableList<LocalProvider> = mutableListOf()
+        /** Name of a local provider used as the main model instead of Claude; empty = Claude. */
+        var mainProvider: String = ""
         var localAgentMaxSteps: Int = 20
         var localAgentTimeoutSec: Int = 120
         var fontSize: Int = 14
@@ -89,7 +91,9 @@ class LocalProvider {
     @get:Attribute var baseUrl: String = ""
     @get:Attribute var defaultModel: String = ""
     @get:Attribute var allowEdits: Boolean = true
-    fun copy() = LocalProvider().also { it.name = name; it.baseUrl = baseUrl; it.defaultModel = defaultModel; it.allowEdits = allowEdits }
-    override fun equals(other: Any?) = other is LocalProvider && other.name == name && other.baseUrl == baseUrl && other.defaultModel == defaultModel && other.allowEdits == allowEdits
-    override fun hashCode() = listOf(name, baseUrl, defaultModel, allowEdits).hashCode()
+    /** Optional Anthropic Messages base URL; empty = derived from baseUrl. */
+    @get:Attribute var anthropicUrl: String = ""
+    fun copy() = LocalProvider().also { it.name = name; it.baseUrl = baseUrl; it.defaultModel = defaultModel; it.allowEdits = allowEdits; it.anthropicUrl = anthropicUrl }
+    override fun equals(other: Any?) = other is LocalProvider && other.name == name && other.baseUrl == baseUrl && other.defaultModel == defaultModel && other.allowEdits == allowEdits && other.anthropicUrl == anthropicUrl
+    override fun hashCode() = listOf(name, baseUrl, defaultModel, allowEdits, anthropicUrl).hashCode()
 }

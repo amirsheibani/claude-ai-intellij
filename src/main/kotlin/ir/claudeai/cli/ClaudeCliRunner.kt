@@ -67,6 +67,7 @@ class ClaudeCliRunner(
 
         // Build the full environment ourselves (same source as ParentEnvironmentType.CONSOLE) so that
         // inherited gateway variables can be removed when the gateway toggle is off.
+        val mainLocal = GatewayEnv.mainLocal()
         val gateway = GatewayEnv.overrides()
         val cmd = GeneralCommandLine(exe)
             .withCharset(UTF_8)
@@ -85,9 +86,10 @@ class ClaudeCliRunner(
             cmd.addParameters("--mcp-config", mcpConfigPath)
             cmd.addParameters("--permission-prompt-tool", IdeMcpServer.PERMISSION_TOOL_FQN)
         }
-        if (s.model.isNotBlank()) cmd.addParameters("--model", s.model.trim())
+        if (mainLocal != null) cmd.addParameters("--model", mainLocal.defaultModel.trim())
+        else if (s.model.isNotBlank()) cmd.addParameters("--model", s.model.trim())
         if (s.effort.isNotBlank()) cmd.addParameters("--effort", s.effort.trim())
-        val localOn = s.localAgentsEnabled && s.localProviders.isNotEmpty() && mcpConfigPath != null
+        val localOn = mainLocal == null && s.localAgentsEnabled && s.localProviders.isNotEmpty() && mcpConfigPath != null
         val promptParts = buildList {
             if (s.matchReplyLanguage) add(languagePrompt(I18n.lang))
             if (localOn) add(

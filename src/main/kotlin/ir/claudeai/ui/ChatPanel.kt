@@ -38,6 +38,7 @@ import ir.claudeai.PluginLog
 import ir.claudeai.cli.ClaudeCliRunner
 import ir.claudeai.cli.CliInfo
 import ir.claudeai.cli.GatewayEnv
+import ir.claudeai.cli.LocalModelClient
 import ir.claudeai.cli.ClaudeConfig
 import ir.claudeai.ide.DependencyScanner
 import ir.claudeai.ide.GitInfo
@@ -278,6 +279,19 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
                 PluginLog.info("local-agent", "local agents: " + if (v) "on" else "off")
                 post("localAgents", localAgentsJson())
             }
+            "setMainProvider" -> {
+                val v = msg.get("value")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                val s = ClaudeAiSettings.get()
+                if (v == null || (v.isNotEmpty() && s.localProviders.none { it.name == v })) {
+                    PluginLog.warn("ui", "ignored invalid setMainProvider value")
+                    return
+                }
+                s.mainProvider = v
+                PluginLog.info("gateway", if (v.isEmpty()) "main model: Claude" else "main model: local($v)")
+                gatewayChanged()
+                post("mainProvider", mainProviderJson())
+                post("localAgents", localAgentsJson())
+            }
             "setLanguage" -> {
                 ClaudeAiSettings.get().language = if (str("value") == "fa") "fa" else "en"
                 PluginLog.info("ui", "language: " + ClaudeAiSettings.get().language)
@@ -293,9 +307,16 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
             "settings" -> ApplicationManager.getApplication().invokeLater {
                 val s = ClaudeAiSettings.get()
                 val before = s.gatewayEnabled to s.gatewayBaseUrl
+                val mainBefore = s.mainProvider to s.localProviders.map { it.copy() }
                 ShowSettingsUtil.getInstance().showSettingsDialog(project, "ClaudeAi")
                 sendInit()
                 if (before != (s.gatewayEnabled to s.gatewayBaseUrl)) gatewayChanged()
+                if (mainBefore != (s.mainProvider to s.localProviders.map { it.copy() })) {
+                    // Switching main model, or editing the active provider, invalidates --resume sessions.
+                    if (mainBefore.first != s.mainProvider || s.mainProvider.isNotBlank()) gatewayChanged()
+                    post("mainProvider", mainProviderJson())
+                    post("localAgents", localAgentsJson())
+                }
             }
 
             // ----- Session tab
@@ -443,8 +464,24 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
         addProperty("host", GatewayEnv.host(s.gatewayBaseUrl))
     }
 
+    private fun mainProviderJson() = JsonObject().apply {
+        val s = ClaudeAiSettings.get()
+        val active = GatewayEnv.mainLocal()
+        addProperty("active", active?.name ?: "")
+        addProperty("model", active?.defaultModel ?: "")
+        add("providers", JsonArray().apply {
+            s.localProviders.filter { it.name.isNotBlank() && LocalModelClient.isValidUrl(it.baseUrl) && it.defaultModel.isNotBlank() }.forEach { p ->
+                add(JsonObject().apply {
+                    addProperty("name", p.name)
+                    addProperty("model", p.defaultModel)
+                })
+            }
+        })
+    }
+
     private fun localAgentsJson() = JsonObject().apply {
         val s = ClaudeAiSettings.get()
+        addProperty("suppressed", GatewayEnv.mainLocal() != null)
         addProperty("enabled", s.localAgentsEnabled)
         addProperty("configured", s.localProviders.isNotEmpty())
         add("providers", JsonArray().apply {
@@ -576,6 +613,7 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
             addProperty("language", I18n.lang)
             add("gateway", gatewayJson())
             add("localAgents", localAgentsJson())
+            add("mainProvider", mainProviderJson())
         })
     }
 

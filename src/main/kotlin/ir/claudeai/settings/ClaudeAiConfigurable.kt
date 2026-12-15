@@ -19,6 +19,7 @@ import com.intellij.util.ui.ListTableModel
 import ir.claudeai.I18n.tr
 import ir.claudeai.cli.LocalModelClient
 import java.awt.Dimension
+import javax.swing.DefaultComboBoxModel
 import javax.swing.JLabel
 import javax.swing.JPasswordField
 
@@ -31,6 +32,7 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
     private val providerModel = ListTableModel<LocalProvider>(
         stringCol(tr("Name", "نام"), { it.name }) { p, v -> p.name = v },
         stringCol(tr("Base URL", "آدرس پایه"), { it.baseUrl }) { p, v -> p.baseUrl = v },
+        stringCol(tr("Anthropic URL", "آدرس Anthropic"), { it.anthropicUrl }) { p, v -> p.anthropicUrl = v },
         stringCol(tr("Default model", "مدل پیش‌فرض"), { it.defaultModel }) { p, v -> p.defaultModel = v },
         object : ColumnInfo<LocalProvider, Boolean>(tr("Allow edits", "اجازهٔ ویرایش")) {
             override fun valueOf(item: LocalProvider) = item.allowEdits
@@ -40,6 +42,17 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
         },
     )
 
+    private val mainModel = DefaultComboBoxModel<String>()
+
+    private fun refreshMainModel() {
+        val keep = mainModel.selectedItem as? String ?: s.mainProvider
+        val names = providerModel.items.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct()
+        mainModel.removeAllElements()
+        mainModel.addElement("")
+        names.forEach { mainModel.addElement(it) }
+        mainModel.selectedItem = if (keep in names) keep else ""
+    }
+
     override fun isModified(): Boolean = super.isModified() ||
         apiKeyField?.password?.isNotEmpty() == true ||
         localKeyField?.password?.isNotEmpty() == true ||
@@ -48,11 +61,14 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
     override fun reset() {
         super.reset()
         providerModel.items = s.localProviders.map { it.copy() }.toMutableList()
+        mainModel.selectedItem = s.mainProvider
+        refreshMainModel()
     }
 
     override fun apply() {
         super.apply()
         applyLocalProviders()
+        if (s.localProviders.none { it.name == s.mainProvider }) s.mainProvider = ""
         val field = apiKeyField ?: return
         val key = String(field.password).trim()
         if (key.isEmpty()) return
@@ -67,7 +83,7 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
             ?.let { providerModel.items.getOrNull(it)?.name?.trim() }
         val cleaned = providerModel.items
             .filter { it.name.isNotBlank() && it.baseUrl.isNotBlank() }
-            .map { p -> p.copy().also { it.name = p.name.trim(); it.baseUrl = p.baseUrl.trim(); it.defaultModel = p.defaultModel.trim() } }
+            .map { p -> p.copy().also { it.name = p.name.trim(); it.baseUrl = p.baseUrl.trim(); it.anthropicUrl = p.anthropicUrl.trim(); it.defaultModel = p.defaultModel.trim() } }
             .toMutableList()
         s.localProviders = cleaned
         providerModel.items = cleaned.map { it.copy() }.toMutableList()
@@ -103,6 +119,34 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
                     models.take(5).joinToString(", ") + if (models.size > 5) "…" else ""
             } catch (e: Exception) {
                 tr("Failed: ", "ناموفق: ") + (e.message ?: e.javaClass.simpleName)
+            }
+            ApplicationManager.getApplication().invokeLater({ result.text = text }, ModalityState.any())
+        }
+    }
+
+    private fun testAnthropic(result: JLabel) {
+        providerTable?.let { if (it.isEditing) it.cellEditor?.stopCellEditing() }
+        val row = providerTable?.selectedRow?.takeIf { it >= 0 } ?: 0
+        val p = providerModel.items.getOrNull(row)
+        if (p == null) {
+            result.text = tr("Add a provider first.", "ابتدا یک provider اضافه کنید.")
+            return
+        }
+        val model = p.defaultModel.trim()
+        if (model.isBlank()) {
+            result.text = tr("Set a default model for this provider first.", "ابتدا برای این provider یک مدل پیش‌فرض تعیین کنید.")
+            return
+        }
+        val name = p.name.trim()
+        val snapshot = p.copy()
+        result.text = tr("Testing Anthropic API for $name…", "در حال آزمایش API ‏Anthropic برای $name…")
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val text = try {
+                val base = LocalModelClient.anthropicBase(snapshot)
+                val reply = LocalModelClient.testAnthropic(base, LocalProviderSecret.get(name), model, 30)
+                tr("Anthropic API OK ($base): $reply", "API ‏Anthropic موفق ($base): $reply")
+            } catch (e: Exception) {
+                tr("Anthropic API failed: ", "API ‏Anthropic ناموفق: ") + (e.message ?: e.javaClass.simpleName)
             }
             ApplicationManager.getApplication().invokeLater({ result.text = text }, ModalityState.any())
         }
@@ -235,6 +279,8 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
                     )
             }
             providerModel.items = s.localProviders.map { it.copy() }.toMutableList()
+            providerModel.addTableModelListener { refreshMainModel() }
+            refreshMainModel()
             val table = JBTable(providerModel).also { providerTable = it }
             val decorator = ToolbarDecorator.createDecorator(table)
                 .setAddAction {
@@ -251,11 +297,37 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
                     .align(Align.FILL)
                     .comment(
                         tr(
-                            "Names must be unique. LAN addresses work too, e.g. http://192.168.1.10:11434/v1",
-                            "نام‌ها باید یکتا باشند. آدرس‌های شبکهٔ محلی هم کار می‌کنند، مثل http://192.168.1.10:11434/v1",
+                            "Ollama: http://localhost:11434/v1 · Magnitude: http://127.0.0.1:10100/inference/v1 " +
+                                "(use the exact model id from Test connection). Anthropic URL is optional and only needed " +
+                                "for the main-model mode; empty = derived (.../inference/anthropic for Magnitude, " +
+                                "without /v1 for Ollama).",
+                            "Ollama: http://localhost:11434/v1 ‏· Magnitude: http://127.0.0.1:10100/inference/v1 " +
+                                "(شناسهٔ دقیق مدل را از «آزمایش اتصال» بردارید). آدرس Anthropic اختیاری است و فقط برای " +
+                                "حالت مدل اصلی لازم می‌شود؛ خالی = خودکار (برای Magnitude ‏.../inference/anthropic، " +
+                                "برای Ollama بدون /v1).",
                         )
                     )
             }.resizableRow()
+            row(tr("Main model:", "مدل اصلی:")) {
+                comboBox(
+                    mainModel,
+                    SimpleListCellRenderer.create("") { v ->
+                        if (v.isNullOrEmpty()) tr("Claude (default)", "Claude (پیش‌فرض)") else v
+                    },
+                ).bindItem({ s.mainProvider }, { s.mainProvider = it ?: "" })
+                    .comment(
+                        tr(
+                            "Runs Claude Code against this local model instead of Claude (e.g. when you hit a limit). " +
+                                "Needs the Anthropic Messages API: Ollama ≥ 0.14 or Magnitude. Use a strong coding model " +
+                                "and a large context (Ollama: OLLAMA_CONTEXT_LENGTH=32768 or more). Changing it starts a " +
+                                "new session. Also switchable from the model menu in the chat.",
+                            "Claude Code را به‌جای Claude روی این مدل لوکال اجرا می‌کند (مثلاً وقتی به محدودیت خوردید). " +
+                                "به Anthropic Messages API نیاز دارد: ‏Ollama نسخهٔ ۰٫۱۴ به بالا یا Magnitude. از یک مدل " +
+                                "کدنویسی قوی و context بزرگ استفاده کنید (Ollama: ‏OLLAMA_CONTEXT_LENGTH=32768 یا بیشتر). " +
+                                "با تغییر آن، جلسهٔ جدیدی شروع می‌شود. از منوی مدل در چت هم قابل تغییر است.",
+                        )
+                    )
+            }
             row(tr("API key:", "کلید API:")) {
                 localKeyField = passwordField()
                     .align(AlignX.FILL)
@@ -271,6 +343,7 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
             row {
                 val result = JLabel("")
                 button(tr("Test connection", "آزمایش اتصال")) { testConnection(result) }
+                button(tr("Test Anthropic API", "آزمایش API ‏Anthropic")) { testAnthropic(result) }
                 cell(result)
             }
             row(tr("Max steps per task:", "حداکثر قدم برای هر کار:")) {

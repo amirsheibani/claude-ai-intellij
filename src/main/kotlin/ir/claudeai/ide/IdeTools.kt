@@ -17,6 +17,7 @@ import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import ir.claudeai.cli.GatewayEnv
 import com.intellij.openapi.roots.ProjectRootManager
 import java.io.File
 import java.net.URI
@@ -67,7 +68,7 @@ class IdeTools(private val project: Project) {
     private fun localAgentDefinition(): JsonObject? {
         val s = ClaudeAiSettings.get()
         val providers = s.localProviders.filter { it.name.isNotBlank() }
-        if (!s.localAgentsEnabled || providers.isEmpty()) return null
+        if (!s.localAgentsEnabled || providers.isEmpty() || GatewayEnv.mainLocal() != null) return null
         val list = providers.joinToString("; ") {
             "${it.name} (${it.defaultModel.ifBlank { "default model" }}, ${if (it.allowEdits) "edits allowed" else "read-only"})"
         }
