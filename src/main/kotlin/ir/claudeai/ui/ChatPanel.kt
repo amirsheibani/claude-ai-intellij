@@ -37,6 +37,7 @@ import ir.claudeai.I18n
 import ir.claudeai.PluginLog
 import ir.claudeai.cli.ClaudeCliRunner
 import ir.claudeai.cli.CliInfo
+import ir.claudeai.cli.GatewayEnv
 import ir.claudeai.cli.ClaudeConfig
 import ir.claudeai.ide.DependencyScanner
 import ir.claudeai.ide.GitInfo
@@ -156,6 +157,9 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
     override fun showPermission(chatId: String, request: JsonObject) =
         post("permission", request.deepCopy().apply { addProperty("chat", chatId) })
 
+    override fun localAgentEvent(chatId: String, payload: JsonObject) =
+        post("localAgent", payload.deepCopy().apply { addProperty("chat", chatId) })
+
     override fun resolvePermission(chatId: String, id: String, outcome: String) = post("permissionResolved", chatJson(chatId).apply {
         addProperty("id", id)
         addProperty("outcome", outcome)
@@ -213,9 +217,16 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
                     post("error", chatJson(chat).apply { addProperty("text", I18n.tr("The previous reply is still running.", "پاسخ قبلی هنوز در حال اجراست.")) })
                     return
                 }
+                val modeRaw = str("mode")
+                val mode = if (modeRaw.isBlank()) null
+                else if (modeRaw in PERMISSION_MODES) modeRaw
+                else {
+                    PluginLog.warn("ui", "ignored invalid send mode: $modeRaw")
+                    null
+                }
                 sendInit()
                 val prompt = if (msg.get("shareContext")?.asBoolean != false && !text.startsWith("/")) withIdeContext(text) else text
-                pooled { r.send(prompt, IdeMcpServer.getInstance(project).ensureStarted(chat)) }
+                pooled { r.send(prompt, IdeMcpServer.getInstance(project).ensureStarted(chat), mode) }
             }
             "stop" -> {
                 broker.cancelAll(chat)
@@ -243,10 +254,30 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
                 }
             }
             "recentFiles" -> ApplicationManager.getApplication().invokeLater { sendRecentFiles() }
-            "setMode" -> ClaudeAiSettings.get().permissionMode = str("value")
+            "setMode" -> str("value").let { if (it in PERMISSION_MODES && it != "plan") ClaudeAiSettings.get().permissionMode = it }
+            "setChatMode" -> str("value").let { if (it == "plan" || it == "agent") ClaudeAiSettings.get().chatMode = it }
             "setModel" -> ClaudeAiSettings.get().model = str("value")
             "setEffort" -> ClaudeAiSettings.get().effort = str("value")
             "setAutoFollow" -> ClaudeAiSettings.get().autoFollow = msg.get("value")?.asBoolean ?: true
+            "setGateway" -> {
+                val v = msg.get("value")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+                if (v == null) {
+                    PluginLog.warn("ui", "ignored invalid setGateway value")
+                    return
+                }
+                ClaudeAiSettings.get().gatewayEnabled = v
+                gatewayChanged()
+            }
+            "setLocalAgents" -> {
+                val v = msg.get("value")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+                if (v == null) {
+                    PluginLog.warn("ui", "ignored invalid setLocalAgents value")
+                    return
+                }
+                ClaudeAiSettings.get().localAgentsEnabled = v
+                PluginLog.info("local-agent", "local agents: " + if (v) "on" else "off")
+                post("localAgents", localAgentsJson())
+            }
             "setLanguage" -> {
                 ClaudeAiSettings.get().language = if (str("value") == "fa") "fa" else "en"
                 PluginLog.info("ui", "language: " + ClaudeAiSettings.get().language)
@@ -260,8 +291,11 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
             "insertCode" -> insertAtCaret(str("text"))
             "openFile" -> openFile(str("path"), msg.get("line")?.asInt ?: 0)
             "settings" -> ApplicationManager.getApplication().invokeLater {
+                val s = ClaudeAiSettings.get()
+                val before = s.gatewayEnabled to s.gatewayBaseUrl
                 ShowSettingsUtil.getInstance().showSettingsDialog(project, "ClaudeAi")
                 sendInit()
+                if (before != (s.gatewayEnabled to s.gatewayBaseUrl)) gatewayChanged()
             }
 
             // ----- Session tab
@@ -391,6 +425,38 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
         post("account", acc)
     }
 
+    /** The provider changed: `--resume` does not work across providers, so every chat starts a fresh session. */
+    private fun gatewayChanged() {
+        runners.forEach { (id, r) ->
+            broker.resetSession(id)
+            r.resetSession()
+        }
+        PluginLog.info("ui", "gateway: " + if (ClaudeAiSettings.get().gatewayEnabled) "on" else "off")
+        post("gateway", gatewayJson())
+        pooled { sendAccount() }
+    }
+
+    private fun gatewayJson() = JsonObject().apply {
+        val s = ClaudeAiSettings.get()
+        addProperty("enabled", s.gatewayEnabled)
+        addProperty("configured", GatewayEnv.isValidUrl(s.gatewayBaseUrl))
+        addProperty("host", GatewayEnv.host(s.gatewayBaseUrl))
+    }
+
+    private fun localAgentsJson() = JsonObject().apply {
+        val s = ClaudeAiSettings.get()
+        addProperty("enabled", s.localAgentsEnabled)
+        addProperty("configured", s.localProviders.isNotEmpty())
+        add("providers", JsonArray().apply {
+            s.localProviders.forEach { p ->
+                add(JsonObject().apply {
+                    addProperty("name", p.name)
+                    addProperty("model", p.defaultModel)
+                })
+            }
+        })
+    }
+
     private fun guardJson() = JsonObject().apply {
         val s = ClaudeAiSettings.get()
         addProperty("enabled", s.guardEnabled)
@@ -501,12 +567,15 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
             addProperty("sendOnEnter", s.sendOnEnter)
             addProperty("projectPath", project.basePath ?: "")
             addProperty("permissionMode", s.permissionMode)
+            addProperty("chatMode", s.chatMode)
             addProperty("model", s.model)
             addProperty("effort", s.effort)
             addProperty("shareSelection", s.shareSelection)
             addProperty("guardEnabled", s.guardEnabled)
             addProperty("autoFollow", s.autoFollow)
             addProperty("language", I18n.lang)
+            add("gateway", gatewayJson())
+            add("localAgents", localAgentsJson())
         })
     }
 
@@ -548,5 +617,9 @@ class ChatPanel(private val project: Project) : Disposable, PermissionBroker.Ui 
         runners.values.forEach { it.stop() }
         runners.clear()
         ChatPanelHolder.getInstance(project).let { if (it.panel === this) it.panel = null }
+    }
+
+    private companion object {
+        val PERMISSION_MODES = setOf("default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto")
     }
 }

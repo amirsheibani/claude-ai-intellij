@@ -1,19 +1,120 @@
 package ir.claudeai.settings
 
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.SimpleListCellRenderer
+import com.intellij.ui.ToolbarDecorator
+import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.bindIntText
 import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.table.JBTable
+import com.intellij.util.ui.ColumnInfo
+import com.intellij.util.ui.ListTableModel
 import ir.claudeai.I18n.tr
+import ir.claudeai.cli.LocalModelClient
+import java.awt.Dimension
+import javax.swing.JLabel
+import javax.swing.JPasswordField
 
 class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
 
     private val s get() = ClaudeAiSettings.get()
+    private var apiKeyField: JPasswordField? = null
+    private var localKeyField: JPasswordField? = null
+    private var providerTable: JBTable? = null
+    private val providerModel = ListTableModel<LocalProvider>(
+        stringCol(tr("Name", "نام"), { it.name }) { p, v -> p.name = v },
+        stringCol(tr("Base URL", "آدرس پایه"), { it.baseUrl }) { p, v -> p.baseUrl = v },
+        stringCol(tr("Default model", "مدل پیش‌فرض"), { it.defaultModel }) { p, v -> p.defaultModel = v },
+        object : ColumnInfo<LocalProvider, Boolean>(tr("Allow edits", "اجازهٔ ویرایش")) {
+            override fun valueOf(item: LocalProvider) = item.allowEdits
+            override fun isCellEditable(item: LocalProvider) = true
+            override fun getColumnClass(): Class<*> = java.lang.Boolean::class.java
+            override fun setValue(item: LocalProvider, value: Boolean) { item.allowEdits = value }
+        },
+    )
+
+    override fun isModified(): Boolean = super.isModified() ||
+        apiKeyField?.password?.isNotEmpty() == true ||
+        localKeyField?.password?.isNotEmpty() == true ||
+        providerModel.items != s.localProviders
+
+    override fun reset() {
+        super.reset()
+        providerModel.items = s.localProviders.map { it.copy() }.toMutableList()
+    }
+
+    override fun apply() {
+        super.apply()
+        applyLocalProviders()
+        val field = apiKeyField ?: return
+        val key = String(field.password).trim()
+        if (key.isEmpty()) return
+        field.text = ""
+        // PasswordSafe may block; keep it off the EDT.
+        ApplicationManager.getApplication().executeOnPooledThread { GatewaySecret.set(key) }
+    }
+
+    private fun applyLocalProviders() {
+        providerTable?.let { if (it.isEditing) it.cellEditor?.stopCellEditing() }
+        val selectedName = providerTable?.selectedRow?.takeIf { it >= 0 }
+            ?.let { providerModel.items.getOrNull(it)?.name?.trim() }
+        val cleaned = providerModel.items
+            .filter { it.name.isNotBlank() && it.baseUrl.isNotBlank() }
+            .map { p -> p.copy().also { it.name = p.name.trim(); it.baseUrl = p.baseUrl.trim(); it.defaultModel = p.defaultModel.trim() } }
+            .toMutableList()
+        s.localProviders = cleaned
+        providerModel.items = cleaned.map { it.copy() }.toMutableList()
+
+        val field = localKeyField ?: return
+        val key = String(field.password).trim()
+        if (key.isEmpty()) return
+        field.text = ""
+        val name = cleaned.firstOrNull { it.name == selectedName }?.name ?: cleaned.firstOrNull()?.name ?: return
+        // PasswordSafe may block; keep it off the EDT.
+        ApplicationManager.getApplication().executeOnPooledThread { LocalProviderSecret.set(name, key) }
+    }
+
+    private fun testConnection(result: JLabel) {
+        providerTable?.let { if (it.isEditing) it.cellEditor?.stopCellEditing() }
+        val row = providerTable?.selectedRow?.takeIf { it >= 0 } ?: 0
+        val p = providerModel.items.getOrNull(row)
+        if (p == null) {
+            result.text = tr("Add a provider first.", "ابتدا یک provider اضافه کنید.")
+            return
+        }
+        val url = p.baseUrl.trim()
+        val name = p.name.trim()
+        if (!LocalModelClient.isValidUrl(url)) {
+            result.text = tr("Invalid URL: it must start with http:// or https://", "آدرس نامعتبر است؛ باید با http:// یا https:// شروع شود.")
+            return
+        }
+        result.text = tr("Testing $name…", "در حال آزمایش $name…")
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val text = try {
+                val models = LocalModelClient(url, LocalProviderSecret.get(name), 15).listModels()
+                tr("OK: ${models.size} models: ", "موفق: ${models.size} مدل: ") +
+                    models.take(5).joinToString(", ") + if (models.size > 5) "…" else ""
+            } catch (e: Exception) {
+                tr("Failed: ", "ناموفق: ") + (e.message ?: e.javaClass.simpleName)
+            }
+            ApplicationManager.getApplication().invokeLater({ result.text = text }, ModalityState.any())
+        }
+    }
+
+    private fun newProviderName(): String {
+        val names = providerModel.items.map { it.name }.toSet()
+        var n = "ollama"
+        var i = 2
+        while (n in names) n = "ollama-${i++}"
+        return n
+    }
 
     override fun createPanel(): DialogPanel = panel {
         group(tr("Connection to Claude Code", "اتصال به Claude Code")) {
@@ -39,9 +140,19 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
                     .comment(
                         tr(
                             "default: asks before every edit and command · acceptEdits: edits files without asking · " +
-                                "plan: plan only, no changes · bypassPermissions: everything allowed (use with care)",
+                                "bypassPermissions: everything allowed (use with care)",
                             "default: برای هر ویرایش و دستور از شما اجازه گرفته می‌شود · acceptEdits: ویرایش فایل‌ها بدون پرسش · " +
-                                "plan: فقط برنامه‌ریزی، بدون تغییر · bypassPermissions: همه چیز مجاز (با احتیاط)",
+                                "bypassPermissions: همه چیز مجاز (با احتیاط)",
+                        )
+                    )
+            }
+            row(tr("Default chat mode:", "حالت پیش‌فرض گفتگو:")) {
+                comboBox(CHAT_MODES)
+                    .bindItem({ s.chatMode }, { s.chatMode = it ?: "agent" })
+                    .comment(
+                        tr(
+                            "agent: Claude works directly · plan: Claude plans first and you approve before it changes anything",
+                            "agent: Claude مستقیم کار می‌کند · plan: Claude ابتدا برنامه می‌دهد و پیش از هر تغییر، شما تأیید می‌کنید",
                         )
                     )
             }
@@ -64,6 +175,109 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
                     .align(AlignX.FILL)
                     .bindText(s::extraArgs)
                     .comment(tr("Example: --add-dir ../shared", "مثال: --add-dir ../shared"))
+            }
+        }
+        group(tr("Gateway", "Gateway")) {
+            row {
+                checkBox(tr("Use a gateway instead of the Claude Code login", "استفاده از gateway به‌جای ورود Claude Code"))
+                    .bindSelected(s::gatewayEnabled)
+                    .comment(
+                        tr(
+                            "Also switchable from the gateway button in the chat. Remove ANTHROPIC_* variables from " +
+                                "the \"env\" block of ~/.claude/settings.json, otherwise they override this switch.",
+                            "از دکمهٔ gateway در چت هم قابل تغییر است. متغیرهای ANTHROPIC_* را از بلوک \"env\" در " +
+                                "‎~/.claude/settings.json حذف کنید، وگرنه این گزینه را بی‌اثر می‌کنند.",
+                        )
+                    )
+            }
+            row(tr("Base URL:", "آدرس پایه:")) {
+                textField()
+                    .align(AlignX.FILL)
+                    .bindText(s::gatewayBaseUrl)
+                    .comment(tr("e.g. https://api.example.com", "مثال: https://api.example.com"))
+            }
+            row(tr("API key:", "کلید API:")) {
+                apiKeyField = passwordField()
+                    .align(AlignX.FILL)
+                    .comment(
+                        tr(
+                            "Stored in the IDE password safe. Leave empty to keep the saved key.",
+                            "در password safe محیط IDE ذخیره می‌شود. برای نگه داشتن کلید قبلی خالی بگذارید.",
+                        )
+                    ).component
+            }
+            row(tr("Model:", "مدل:")) {
+                textField()
+                    .bindText(s::gatewayModel)
+                    .comment(tr("Optional, ANTHROPIC_MODEL", "اختیاری، ANTHROPIC_MODEL"))
+            }
+            row(tr("Small/fast model:", "مدل کوچک و سریع:")) {
+                textField()
+                    .bindText(s::gatewaySmallModel)
+                    .comment(tr("Optional, ANTHROPIC_SMALL_FAST_MODEL", "اختیاری، ANTHROPIC_SMALL_FAST_MODEL"))
+            }
+        }
+        group(tr("Local models", "مدل‌های لوکال")) {
+            row {
+                checkBox(
+                    tr(
+                        "Let Claude delegate subtasks to local models (OpenAI-compatible: Ollama, LM Studio, ...)",
+                        "Claude بتواند زیرکارها را به مدل‌های لوکال بسپارد (سازگار با OpenAI: ‏Ollama، ‏LM Studio و ...)",
+                    )
+                ).bindSelected(s::localAgentsEnabled)
+                    .comment(
+                        tr(
+                            "Claude calls the local_agent tool. Reading project files is free; every edit needs your " +
+                                "approval in the chat. Also switchable from the LA button in the chat.",
+                            "Claude ابزار local_agent را صدا می‌زند. خواندن فایل‌های پروژه آزاد است، ولی هر ویرایش " +
+                                "به تأیید شما در چت نیاز دارد. از دکمهٔ LA در چت هم قابل تغییر است.",
+                        )
+                    )
+            }
+            providerModel.items = s.localProviders.map { it.copy() }.toMutableList()
+            val table = JBTable(providerModel).also { providerTable = it }
+            val decorator = ToolbarDecorator.createDecorator(table)
+                .setAddAction {
+                    if (table.isEditing) table.cellEditor?.stopCellEditing()
+                    providerModel.addRow(LocalProvider().also {
+                        it.name = newProviderName()
+                        it.baseUrl = "http://localhost:11434/v1"
+                    })
+                    val last = providerModel.rowCount - 1
+                    table.selectionModel.setSelectionInterval(last, last)
+                }
+            row {
+                cell(decorator.createPanel().also { it.preferredSize = Dimension(it.preferredSize.width, 150) })
+                    .align(Align.FILL)
+                    .comment(
+                        tr(
+                            "Names must be unique. LAN addresses work too, e.g. http://192.168.1.10:11434/v1",
+                            "نام‌ها باید یکتا باشند. آدرس‌های شبکهٔ محلی هم کار می‌کنند، مثل http://192.168.1.10:11434/v1",
+                        )
+                    )
+            }.resizableRow()
+            row(tr("API key:", "کلید API:")) {
+                localKeyField = passwordField()
+                    .align(AlignX.FILL)
+                    .comment(
+                        tr(
+                            "For the selected provider (optional). Stored in the IDE password safe; leave empty to keep " +
+                                "the saved key. Ollama needs none.",
+                            "برای provider انتخاب‌شده (اختیاری). در password safe محیط IDE ذخیره می‌شود؛ برای نگه داشتن " +
+                                "کلید قبلی خالی بگذارید. Ollama کلید لازم ندارد.",
+                        )
+                    ).component
+            }
+            row {
+                val result = JLabel("")
+                button(tr("Test connection", "آزمایش اتصال")) { testConnection(result) }
+                cell(result)
+            }
+            row(tr("Max steps per task:", "حداکثر قدم برای هر کار:")) {
+                intTextField(1..100).bindIntText(s::localAgentMaxSteps)
+            }
+            row(tr("Request timeout (seconds):", "مهلت هر درخواست (ثانیه):")) {
+                intTextField(10..1800).bindIntText(s::localAgentTimeoutSec)
             }
         }
         group(tr("Language and Appearance", "زبان و ظاهر")) {
@@ -95,7 +309,15 @@ class ClaudeAiConfigurable : BoundConfigurable("ClaudeAi") {
     }
 
     companion object {
-        val PERMISSION_MODES = listOf("default", "acceptEdits", "plan", "bypassPermissions")
+        private fun stringCol(title: String, get: (LocalProvider) -> String, set: (LocalProvider, String) -> Unit) =
+            object : ColumnInfo<LocalProvider, String>(title) {
+                override fun valueOf(item: LocalProvider) = get(item)
+                override fun isCellEditable(item: LocalProvider) = true
+                override fun setValue(item: LocalProvider, value: String) = set(item, value)
+            }
+
+        val PERMISSION_MODES = listOf("default", "acceptEdits", "bypassPermissions")
+        val CHAT_MODES = listOf("agent", "plan")
         val LANGUAGES = listOf("en", "fa")
     }
 }

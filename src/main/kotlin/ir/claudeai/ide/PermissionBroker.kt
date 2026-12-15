@@ -25,6 +25,8 @@ class PermissionBroker(private val project: Project) {
         fun showPermission(chatId: String, request: JsonObject)
         fun resolvePermission(chatId: String, id: String, outcome: String)
         fun guardChanged()
+        /** Progress of a `local_agent` sub-agent run; default no-op. */
+        fun localAgentEvent(chatId: String, payload: JsonObject) {}
     }
 
     private sealed class Decision {
@@ -50,6 +52,12 @@ class PermissionBroker(private val project: Project) {
 
         // Our own IDE tools are always fine.
         if (toolName.startsWith("mcp__${IdeMcpServer.SERVER_NAME}__")) return allow(input)
+
+        // Plan mode: the webview shows the plan card from the tool_use event; no permission card here.
+        if (toolName == "ExitPlanMode") {
+            PluginLog.info("permission", "plan ready; waiting for user review")
+            return deny("The user is reviewing your plan in the IDE and will approve it or send feedback. Stop now and do not reply further.")
+        }
 
         val rule = Guard.evaluate(chatId, toolName, input, project.basePath)
         val target = Guard.target(toolName, input)

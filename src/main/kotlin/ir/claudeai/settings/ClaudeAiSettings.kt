@@ -5,6 +5,9 @@ import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.util.xmlb.XmlSerializerUtil
+import com.intellij.util.xmlb.annotations.Attribute
+import com.intellij.util.xmlb.annotations.Tag
+import com.intellij.util.xmlb.annotations.XCollection
 
 @State(name = "ClaudeAiSettings", storages = [Storage("claude-ai.xml")])
 class ClaudeAiSettings : PersistentStateComponent<ClaudeAiSettings.State> {
@@ -16,8 +19,10 @@ class ClaudeAiSettings : PersistentStateComponent<ClaudeAiSettings.State> {
         var model: String = ""
         /** Empty = CLI default. low | medium | high | xhigh | max */
         var effort: String = ""
-        /** default | acceptEdits | plan | bypassPermissions */
+        /** default | acceptEdits | bypassPermissions (plan is a chat mode, see [chatMode]) */
         var permissionMode: String = "default"
+        /** Chat mode: "plan" (Claude plans first, user approves) or "agent" (uses [permissionMode]). */
+        var chatMode: String = "agent"
         /** Open proposed edits in the IDE diff viewer automatically. */
         var autoOpenDiff: Boolean = true
         /** Share the current file / selection with Claude on every message. */
@@ -38,8 +43,22 @@ class ClaudeAiSettings : PersistentStateComponent<ClaudeAiSettings.State> {
         var normalizeArabicChars: Boolean = true
         /** Optional HTTPS proxy passed to the CLI, e.g. http://127.0.0.1:10809 */
         var httpsProxy: String = ""
+        /** Route the CLI through an Anthropic-compatible gateway (API key lives in PasswordSafe, see GatewaySecret). */
+        var gatewayEnabled: Boolean = false
+        /** Gateway base URL, e.g. https://api.example.com */
+        var gatewayBaseUrl: String = ""
+        /** Optional ANTHROPIC_MODEL for the gateway. */
+        var gatewayModel: String = ""
+        /** Optional ANTHROPIC_SMALL_FAST_MODEL for the gateway. */
+        var gatewaySmallModel: String = ""
         /** Extra CLI arguments, e.g. --add-dir ../shared */
         var extraArgs: String = ""
+        /** Let Claude delegate subtasks to local OpenAI-compatible models (tool `local_agent`). */
+        var localAgentsEnabled: Boolean = false
+        @get:XCollection(style = XCollection.Style.v2)
+        var localProviders: MutableList<LocalProvider> = mutableListOf()
+        var localAgentMaxSteps: Int = 20
+        var localAgentTimeoutSec: Int = 120
         var fontSize: Int = 14
         var sendOnEnter: Boolean = true
     }
@@ -50,10 +69,27 @@ class ClaudeAiSettings : PersistentStateComponent<ClaudeAiSettings.State> {
 
     override fun loadState(state: State) {
         XmlSerializerUtil.copyBean(state, myState)
+        // Migration: "plan" used to be a permission mode; it is now a chat mode.
+        if (myState.permissionMode == "plan") {
+            myState.chatMode = "plan"
+            myState.permissionMode = "default"
+        }
     }
 
     companion object {
         fun get(): State =
             ApplicationManager.getApplication().getService(ClaudeAiSettings::class.java).state
     }
+}
+
+@Tag("localProvider")
+class LocalProvider {
+    @get:Attribute var name: String = ""
+    /** e.g. http://localhost:11434/v1 or http://192.168.1.10:1234/v1 */
+    @get:Attribute var baseUrl: String = ""
+    @get:Attribute var defaultModel: String = ""
+    @get:Attribute var allowEdits: Boolean = true
+    fun copy() = LocalProvider().also { it.name = name; it.baseUrl = baseUrl; it.defaultModel = defaultModel; it.allowEdits = allowEdits }
+    override fun equals(other: Any?) = other is LocalProvider && other.name == name && other.baseUrl == baseUrl && other.defaultModel == defaultModel && other.allowEdits == allowEdits
+    override fun hashCode() = listOf(name, baseUrl, defaultModel, allowEdits).hashCode()
 }

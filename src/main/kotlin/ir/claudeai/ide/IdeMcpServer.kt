@@ -205,7 +205,8 @@ class IdeMcpServer(private val project: Project) : Disposable {
                         "instructions",
                         "Tools of the JetBrains IDE the user is working in. Use getDiagnostics to check for " +
                             "compile errors/warnings after editing files, and getCurrentSelection/getOpenEditors " +
-                            "to see what the user is looking at.",
+                            "to see what the user is looking at. When the user's local models are enabled, " +
+                            "the local_agent tool delegates subtasks to them.",
                     )
                 }
                 "ping" -> JsonObject()
@@ -216,7 +217,7 @@ class IdeMcpServer(private val project: Project) : Disposable {
                     val text = if (name == PERMISSION_TOOL) {
                         PermissionBroker.getInstance(project).decide(args, chatId)
                     } else {
-                        tools.call(name, args)
+                        tools.call(name, args, chatId)
                     }
                     JsonObject().apply {
                         add("content", JsonArray().apply {

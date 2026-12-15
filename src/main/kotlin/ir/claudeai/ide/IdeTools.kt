@@ -20,6 +20,9 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.roots.ProjectRootManager
 import java.io.File
 import java.net.URI
+import java.util.UUID
+import ir.claudeai.cli.LocalAgentRunner
+import ir.claudeai.settings.ClaudeAiSettings
 
 /** IDE tools exposed to Claude over [IdeMcpServer]. */
 class IdeTools(private val project: Project) {
@@ -48,6 +51,7 @@ class IdeTools(private val project: Project) {
             ),
             required = listOf("filePath"),
         ))
+        localAgentDefinition()?.let { add(it) }
         add(tool(
             IdeMcpServer.PERMISSION_TOOL,
             "Internal: asks the IDE user to approve a tool call. Do not call directly.",
@@ -60,7 +64,60 @@ class IdeTools(private val project: Project) {
         ))
     }
 
-    fun call(name: String, args: JsonObject): String = when (name) {
+    private fun localAgentDefinition(): JsonObject? {
+        val s = ClaudeAiSettings.get()
+        val providers = s.localProviders.filter { it.name.isNotBlank() }
+        if (!s.localAgentsEnabled || providers.isEmpty()) return null
+        val list = providers.joinToString("; ") {
+            "${it.name} (${it.defaultModel.ifBlank { "default model" }}, ${if (it.allowEdits) "edits allowed" else "read-only"})"
+        }
+        val desc = "Run a local or LAN language model as a sub-agent. It can read and search project files " +
+            "(and edit them, with user approval, when the provider allows edits). Use it to delegate well-scoped, " +
+            "mechanical or low-risk subtasks (boilerplate, summaries of files, simple refactors, draft tests) " +
+            "when splitting work. Local models are weaker than you: give precise, complete instructions, and " +
+            "review the result and any changed files. Providers: $list."
+        val providerProp = prop("string", "Provider name. Defaults to the first provider.").apply {
+            add("enum", JsonArray().apply { providers.forEach { add(it.name) } })
+        }
+        val filesProp = JsonObject().apply {
+            addProperty("type", "array")
+            add("items", JsonObject().apply { addProperty("type", "string") })
+            addProperty("description", "Project-relative paths of files to attach to the task.")
+        }
+        return tool(
+            "local_agent",
+            desc,
+            props = mapOf(
+                "task" to prop("string", "Full, self-contained instructions. The sub-agent cannot see this conversation."),
+                "provider" to providerProp,
+                "model" to prop("string", "Model name. Optional; defaults to the provider's default model."),
+                "files" to filesProp,
+            ),
+            required = listOf("task"),
+        )
+    }
+
+    private fun localAgent(args: JsonObject, chatId: String): String {
+        fun strArg(k: String) = args.get(k)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        val task = strArg("task")?.takeIf { it.isNotBlank() } ?: return "ERROR: task is required"
+        val files = (args.get("files") as? JsonArray)?.mapNotNull {
+            it.takeIf { e -> e.isJsonPrimitive && e.asJsonPrimitive.isString }?.asString
+        }?.take(20).orEmpty()
+        val runId = UUID.randomUUID().toString()
+        val events = LocalAgentRunner.Events { kind, evName, detail ->
+            PermissionBroker.getInstance(project).ui?.localAgentEvent(chatId, JsonObject().apply {
+                addProperty("runId", runId)
+                addProperty("task", task)
+                addProperty("kind", kind)
+                addProperty("name", evName)
+                addProperty("detail", detail)
+            })
+        }
+        return LocalAgentRunner(project, chatId, events).run(task, strArg("provider"), strArg("model"), files)
+    }
+
+    fun call(name: String, args: JsonObject, chatId: String = "default"): String = when (name) {
+        "local_agent" -> localAgent(args, chatId)
         "getDiagnostics" -> diagnostics(args.get("uri")?.asString)
         "getOpenEditors" -> openEditors()
         "getCurrentSelection" -> currentSelection()

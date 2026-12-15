@@ -7,6 +7,7 @@ import com.intellij.execution.configurations.PathEnvironmentVariableUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.util.EnvironmentUtil
 import com.intellij.util.execution.ParametersListUtil
 import ir.claudeai.I18n
 import ir.claudeai.PluginLog
@@ -48,7 +49,7 @@ class ClaudeCliRunner(
      * @param mcpConfigPath `--mcp-config` file of the IDE MCP server; when set, permission prompts
      *   are routed to the IDE via `--permission-prompt-tool`.
      */
-    fun send(prompt: String, mcpConfigPath: String? = null) {
+    fun send(prompt: String, mcpConfigPath: String? = null, modeOverride: String? = null) {
         if (isRunning) return
         val s = ClaudeAiSettings.get()
         val exe = locateCli(s.cliPath)
@@ -64,14 +65,20 @@ class ClaudeCliRunner(
             return
         }
 
+        // Build the full environment ourselves (same source as ParentEnvironmentType.CONSOLE) so that
+        // inherited gateway variables can be removed when the gateway toggle is off.
+        val gateway = GatewayEnv.overrides()
         val cmd = GeneralCommandLine(exe)
             .withCharset(UTF_8)
-            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
+            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.NONE)
+        cmd.environment.putAll(EnvironmentUtil.getEnvironmentMap())
+        GatewayEnv.apply(cmd.environment, gateway)
         workDir?.let { cmd.withWorkDirectory(it) }
 
         cmd.addParameters("-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages")
-        if (s.permissionMode.isNotBlank() && s.permissionMode != "default" && s.permissionMode != "manual") {
-            cmd.addParameters("--permission-mode", s.permissionMode)
+        val mode = modeOverride?.takeIf { it.isNotBlank() } ?: s.permissionMode
+        if (mode.isNotBlank() && mode != "default" && mode != "manual") {
+            cmd.addParameters("--permission-mode", mode)
         }
         if (mcpConfigPath != null) {
             // --mcp-config is variadic, so it must be followed by another flag.
@@ -80,7 +87,17 @@ class ClaudeCliRunner(
         }
         if (s.model.isNotBlank()) cmd.addParameters("--model", s.model.trim())
         if (s.effort.isNotBlank()) cmd.addParameters("--effort", s.effort.trim())
-        if (s.matchReplyLanguage) cmd.addParameters("--append-system-prompt", languagePrompt(I18n.lang))
+        val localOn = s.localAgentsEnabled && s.localProviders.isNotEmpty() && mcpConfigPath != null
+        val promptParts = buildList {
+            if (s.matchReplyLanguage) add(languagePrompt(I18n.lang))
+            if (localOn) add(
+                "Local sub-agents are available through the mcp__claudeai__local_agent tool (providers: " +
+                    s.localProviders.joinToString(", ") { it.name } + "). When you split work into subtasks, " +
+                    "delegate well-scoped, low-risk subtasks to it instead of doing them yourself, give it " +
+                    "complete instructions, and review what it returns.",
+            )
+        }
+        if (promptParts.isNotEmpty()) cmd.addParameters("--append-system-prompt", promptParts.joinToString("\n\n"))
         sessionId?.let { cmd.addParameters("--resume", it) }
         if (s.extraArgs.isNotBlank()) cmd.addParameters(ParametersListUtil.parse(s.extraArgs))
 
@@ -100,7 +117,8 @@ class ClaudeCliRunner(
             return
         }
         process = p
-        PluginLog.info("process", "claude started: ${exe.substringAfterLast('/')} (${cmd.parametersList.list.size} args)" +
+        PluginLog.info("process", "claude started: ${exe.substringAfterLast('/')} (${cmd.parametersList.list.size} args) mode=$mode ${GatewayEnv.describe(gateway)}" +
+            (if (localOn) " local=on(${s.localProviders.size})" else "") +
             (sessionId?.let { " resume=${it.take(8)}" } ?: ""))
 
         val text = if (s.normalizeArabicChars) normalizePersian(prompt) else prompt

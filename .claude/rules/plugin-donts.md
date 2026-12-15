@@ -18,13 +18,15 @@ Unless the user **explicitly** asks otherwise:
 
 ## Build
 
-Gradle fails on the default Java 25. Build with JDK 21:
+Gradle fails on the default Java 25 (`IntelliJ IDEA.app` also ships JBR 25). Build with JDK 21:
 
 ```bash
-JAVA_HOME="/Applications/IntelliJ IDEA CE.app/Contents/jbr/Contents/Home" ./gradlew buildPlugin
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew buildPlugin
 ```
 
-Add `--offline` if the dependencies are already cached.
+Add `--offline` if the dependencies are already cached. Inside the sandbox (no network) Gradle can fail on uncached
+dependencies; then compile-check with the IDE build tool (`mcp__idea__build_project`) and ask the user to run the
+command above in their own terminal to produce `build/distributions/*.zip`.
 
 ## Preferred instead
 

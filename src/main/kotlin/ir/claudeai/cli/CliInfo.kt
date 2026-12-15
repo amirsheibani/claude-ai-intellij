@@ -17,6 +17,7 @@ object CliInfo {
             val pb = ProcessBuilder(listOf(exe) + args)
             workDir?.let { pb.directory(File(it)) }
             pb.environment()["NO_COLOR"] = "1"
+            GatewayEnv.apply(pb.environment())
             val p = pb.start()
             if (stdin != null) p.outputStream.use { it.write(stdin.toByteArray()) } else p.outputStream.close()
             val out = p.inputStream.bufferedReader().readText()

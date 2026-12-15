@@ -18,15 +18,15 @@
     "semantic_hash": ""
   },
   "src/main/resources/webview/chat.js": {
-    "mtime": 1795270887.6832478,
-    "seen": 1795270900.330356,
-    "ast_hash": "7cc5d82c85f03be1f72744df35947b95",
+    "mtime": 1797319655.9074464,
+    "seen": 1797319667.7324622,
+    "ast_hash": "0daa0f6f261aa7837d0433a2b559194a",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1795158344.579058,
-    "seen": 1795270561.106533,
-    "ast_hash": "d2a83c7abb0493e4f141de811b5e6bf1",
+    "mtime": 1795280728.9400673,
+    "seen": 1795280840.9178581,
+    "ast_hash": "18340771fff111516f7c0e7c47a887fc",
     "semantic_hash": ""
   },
   "src/main/resources/webview/Vazirmatn-OFL.txt": {
@@ -36,9 +36,9 @@
     "semantic_hash": "88985b4355a8a44627dde041f10aba75"
   },
   "src/main/resources/webview/chat.html": {
-    "mtime": 1795069574.523069,
-    "seen": 1795069595.157355,
-    "ast_hash": "e25bd214ab52847f1c3e28e0da61b62f",
+    "mtime": 1797319135.7905648,
+    "seen": 1797319444.6176581,
+    "ast_hash": "ebfecd54a77c4846e2043d947998489f",
     "semantic_hash": ""
   },
   ".claude/settings.json": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/cli/ClaudeCliRunner.kt": {
-    "mtime": 1795069574.5075045,
-    "seen": 1795069595.1573272,
-    "ast_hash": "8f547086fcfc628fa92936a7ea27f165",
+    "mtime": 1797319296.340332,
+    "seen": 1797319444.617611,
+    "ast_hash": "78a32737e47e22676f1f7adb012892d2",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/cli/ClaudeConfig.kt": {
@@ -96,9 +96,9 @@
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/cli/CliInfo.kt": {
-    "mtime": 1795069574.5087376,
-    "seen": 1795069595.157328,
-    "ast_hash": "978b740986141900079e887bc67eceb5",
+    "mtime": 1795511386.1617813,
+    "seen": 1795512482.521659,
+    "ast_hash": "a15cdd004650d74521f7c1a1624d7ced",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ide/DependencyScanner.kt": {
@@ -126,21 +126,21 @@
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ide/IdeMcpServer.kt": {
-    "mtime": 1795069574.5134661,
-    "seen": 1795069595.157333,
-    "ast_hash": "1727c8f27cc8c64b35c77e0a10e439a7",
+    "mtime": 1797319296.3396573,
+    "seen": 1797319444.617622,
+    "ast_hash": "64d4f6856f47c0f34d100e920655107b",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ide/IdeTools.kt": {
-    "mtime": 1795069574.514002,
-    "seen": 1795069595.157334,
-    "ast_hash": "f641ac0b345ac20cbc09d96a13e35b6c",
+    "mtime": 1797319296.3389084,
+    "seen": 1797319444.617623,
+    "ast_hash": "938fd67a2ca18cb21951e418e36da6bd",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ide/PermissionBroker.kt": {
-    "mtime": 1795069574.5148542,
-    "seen": 1795069595.157334,
-    "ast_hash": "d53e90ddd51590a4f9c980974a00540e",
+    "mtime": 1797319296.3380673,
+    "seen": 1797319444.617624,
+    "ast_hash": "a8eac86f24169bb0b5c09d44250ec25b",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ide/ProjectFileSearch.kt": {
@@ -156,21 +156,21 @@
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/settings/ClaudeAiConfigurable.kt": {
-    "mtime": 1795069574.5177293,
-    "seen": 1795069595.1573372,
-    "ast_hash": "412afbf9424445d0b1abd04ba135d8b2",
+    "mtime": 1797319329.2229512,
+    "seen": 1797319444.617627,
+    "ast_hash": "fab7134b0cb9ff7c17d6431141851418",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/settings/ClaudeAiSettings.kt": {
-    "mtime": 1795069574.5191662,
-    "seen": 1795069595.1573381,
-    "ast_hash": "81766d36382d49a711b430d8d5fa7484",
+    "mtime": 1797319106.0996323,
+    "seen": 1797319444.6176279,
+    "ast_hash": "31aad3d88112d8abcb6fc9ddfd86bfb3",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ui/ChatPanel.kt": {
-    "mtime": 1795069574.5203695,
-    "seen": 1795069595.1573389,
-    "ast_hash": "786a266946db7d1bf730f72d0caf5ddf",
+    "mtime": 1797319356.3640034,
+    "seen": 1797319444.617631,
+    "ast_hash": "91796b145f5bc9ecf4bbe3777a7d31d6",
     "semantic_hash": ""
   },
   "src/main/kotlin/ir/claudeai/ui/ChatToolWindowFactory.kt": {
@@ -246,15 +246,87 @@
     "semantic_hash": ""
   },
   "docs/README.md": {
-    "mtime": 1795270577.457644,
-    "seen": 1795270900.3303711,
-    "ast_hash": "cf67370723a2d899155855ee50895826",
+    "mtime": 1797319471.254786,
+    "seen": 1797319667.732476,
+    "ast_hash": "afb858a274caec40242dfb7de3dfde61",
     "semantic_hash": ""
   },
   "docs/subagent-tabs.md": {
-    "mtime": 1795270575.648838,
-    "seen": 1795270900.330372,
-    "ast_hash": "abd4a16d3ab6bd0ae3e6cd35b7e130b7",
+    "mtime": 1797319662.5167882,
+    "seen": 1797319667.732482,
+    "ast_hash": "08823472a47b1103cefe19155b269931",
+    "semantic_hash": ""
+  },
+  ".github/workflows/build.yml": {
+    "mtime": 1795272775.860103,
+    "seen": 1795272806.23661,
+    "ast_hash": "8a623856fc19f68348b2cb8d0873374f",
+    "semantic_hash": ""
+  },
+  ".github/workflows/release.yml": {
+    "mtime": 1795272777.5976675,
+    "seen": 1795272806.236613,
+    "ast_hash": "58071d10490e0b1d7c5fb43e2ce8d199",
+    "semantic_hash": ""
+  },
+  "docs/ci-cd-release.md": {
+    "mtime": 1795272798.8853261,
+    "seen": 1795272806.2366562,
+    "ast_hash": "52fe51d985a240b2a12ac8a922adaa00",
+    "semantic_hash": ""
+  },
+  "docs/user-message-actions.md": {
+    "mtime": 1795270912.8696356,
+    "seen": 1795272806.2366579,
+    "ast_hash": "624146afb288c4c6819e9712b3af2de2",
+    "semantic_hash": ""
+  },
+  "docs/plan-agent-modes.md": {
+    "mtime": 1795280720.374203,
+    "seen": 1795280840.9178612,
+    "ast_hash": "66c59f9f06f1b0978c1d3660b9744ec9",
+    "semantic_hash": ""
+  },
+  "src/main/kotlin/ir/claudeai/cli/GatewayEnv.kt": {
+    "mtime": 1795520277.6185358,
+    "seen": 1795520311.869131,
+    "ast_hash": "63b124fa142d9b6944ecdd431171f7a8",
+    "semantic_hash": ""
+  },
+  "src/main/kotlin/ir/claudeai/settings/GatewaySecret.kt": {
+    "mtime": 1795511347.7373219,
+    "seen": 1795512482.521673,
+    "ast_hash": "da91d8741288d1028acc39b3b0ea2091",
+    "semantic_hash": ""
+  },
+  "docs/gateway-toggle.md": {
+    "mtime": 1795520294.1523516,
+    "seen": 1795520311.869167,
+    "ast_hash": "bcc0f6bc7a23464f0b27e8ef001d374b",
+    "semantic_hash": ""
+  },
+  "src/main/kotlin/ir/claudeai/cli/LocalAgentRunner.kt": {
+    "mtime": 1797319217.5855591,
+    "seen": 1797319444.617616,
+    "ast_hash": "e3be256ee7cae3154367c8aa781ff4b8",
+    "semantic_hash": ""
+  },
+  "src/main/kotlin/ir/claudeai/cli/LocalModelClient.kt": {
+    "mtime": 1797319106.1073794,
+    "seen": 1797319444.617617,
+    "ast_hash": "471c5d045dc88befa23636e887bc6386",
+    "semantic_hash": ""
+  },
+  "src/main/kotlin/ir/claudeai/settings/LocalProviderSecret.kt": {
+    "mtime": 1797319106.104834,
+    "seen": 1797319444.61763,
+    "ast_hash": "34f78d5971dee0fdd11d05497cb469a1",
+    "semantic_hash": ""
+  },
+  "docs/local-model-subagents.md": {
+    "mtime": 1797319469.5566738,
+    "seen": 1797319667.7324789,
+    "ast_hash": "0f75abcf7d8c394dc54f737f7e320222",
     "semantic_hash": ""
   }
 }

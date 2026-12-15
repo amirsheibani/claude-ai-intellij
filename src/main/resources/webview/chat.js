@@ -9,10 +9,13 @@
     sendOnEnter: true,
     projectPath: "",
     permissionMode: "default",
+    chatMode: "agent",
     model: "",
     effort: "",
     shareSelectionSetting: true,
     guardEnabled: true,
+    gateway: { enabled: false, configured: false, host: "" },
+    localAgents: { enabled: false, configured: false, providers: [] },
     autoFollow: true,
     ctx: null,
     account: null,
@@ -310,6 +313,7 @@
       agents: {}, agentOrder: [], viewAgent: null, usage: freshUsage(),
       model: "", cwd: "", version: "", sessionId: null,
       connected: false, startedAt: 0, statusText: "", shareCtx: true, sessionInfo: null, failed: false,
+      chatMode: null, plans: {}, pendingPlan: null,
     };
     G.order.push(id);
     activate(id);
@@ -335,7 +339,7 @@
     c.log.appendChild(welcomeEl());
     Object.values(c.agents).forEach((a) => a.el.remove());
     Object.assign(c, {
-      title: "", main: mkTarget(c.log), tools: {}, perms: {}, agents: {}, agentOrder: [], viewAgent: null,
+      title: "", main: mkTarget(c.log), tools: {}, perms: {}, plans: {}, pendingPlan: null, agents: {}, agentOrder: [], viewAgent: null,
       usage: freshUsage(c.usage.window), sessionId: null, connected: false, sessionInfo: null, failed: false,
     });
     notice(c, c.main, tr("⎿  New conversation started.", "⎿  گفتگوی جدید شروع شد."), "");
@@ -359,6 +363,7 @@
     renderInfo();
     renderCtx();
     syncBusyUi();
+    renderChatMode();
   }
 
   function renderTabs() {
@@ -380,6 +385,7 @@
     // waiting for the user → running → finished/failed; creation order within each group
     const rank = (a) => (a.status !== "running" ? 2 : agentWaiting(c, a) ? 0 : 1);
     const list = c.agentOrder.map((aid, i) => ({ a: c.agents[aid], i }))
+      .filter((x) => x.a && !x.a.hidden)
       .sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);
     list.forEach((a) => {
       const aid = a.id;
@@ -388,7 +394,7 @@
       const dot = waiting ? "warn" : a.status === "running" ? "busy" : a.status === "error" ? "err" : "ok";
       const del = a.status !== "running"
         ? '<span class="x" data-del-agent="' + esc(aid) + '" title="' + tr("Remove", "حذف") + '">×</span>' : "";
-      html += '<div class="pill agent ' + st + (c.viewAgent === aid ? " active" : "") + '" data-agent="' + esc(aid) + '" title="' + esc(a.desc) + '">' +
+      html += '<div class="pill agent ' + st + (a.local ? " local" : "") + (c.viewAgent === aid ? " active" : "") + '" data-agent="' + esc(aid) + '" title="' + esc(a.desc) + '">' +
         '<span class="dot ' + dot + '"></span><span class="t" dir="' + textDir(a.desc, "ltr") + '">' + esc(a.desc || a.type || "Agent") + "</span>" + del + "</div>";
     });
     box.innerHTML = html;
@@ -402,6 +408,22 @@
       const t = c.tools[pid];
       return t && t.T === a.T;
     });
+  }
+
+  /**
+   * A subagent that finished successfully closes its tab after a short delay. Its log is kept, so
+   * "view subagent ›" can reopen it. Failed subagents stay open; the tab being viewed closes when the user leaves it.
+   */
+  const AUTO_CLOSE_MS = 3000;
+  function scheduleAutoClose(c, a) {
+    if (a.status !== "done" || a.hidden || a.closeTimer) return;
+    a.closeTimer = setTimeout(() => {
+      a.closeTimer = null;
+      if (c.agents[a.id] !== a || a.status !== "done") return;
+      if (c.viewAgent === a.id) { a.closePending = true; return; }
+      a.hidden = true;
+      if (c === chat()) renderSubTabs();
+    }, AUTO_CLOSE_MS);
   }
 
   function removeAgent(c, aid) {
@@ -515,7 +537,9 @@
     mcp__claudeai__getDiagnostics: ["Checking IDE diagnostics", "بررسی خطاهای IDE"], mcp__claudeai__getOpenEditors: ["Reading open editors", "فایل‌های باز IDE"],
     mcp__claudeai__getCurrentSelection: ["Reading the IDE selection", "انتخاب فعلی IDE"], mcp__claudeai__openFile: ["Opening a file in the IDE", "باز کردن فایل در IDE"],
     mcp__claudeai__getWorkspaceFolders: ["Reading project folders", "پوشه‌های پروژه"],
+    mcp__claudeai__local_agent: ["Local model sub-agent", "زیرعامل مدل لوکال"],
   };
+  const LOCAL_AGENT_TOOL = "mcp__claudeai__local_agent";
   function toolLabel(name) {
     const l = TOOL_LABEL[name];
     return l ? tr(l[0], l[1]) : "";
@@ -570,6 +594,7 @@
       t.el.querySelector(".arg").textContent = arg ? "(" + arg + ")" : "";
       t.el.querySelector(".call").title = arg;
     }
+    if (name === LOCAL_AGENT_TOOL && id) registerLocalAgent(c, id, input);
     if (AGENT_TOOLS[name] && id) {
       const a = agentFor(c, id);
       if (input) {
@@ -588,6 +613,92 @@
     }
     scrollDown(T);
     return t;
+  }
+
+  // ---- local-model sub-agents (mcp__claudeai__local_agent): shown as subagent tabs, fed by "localAgent" IDE events
+  function registerLocalAgent(c, id, input) {
+    const a = agentFor(c, id);
+    a.local = true;
+    if (input) {
+      a.task = String(input.task || a.task || "");
+      const who = input.model || input.provider || "default";
+      a.desc = "local · " + who;
+      a.lmodel = who;
+    } else if (!a.desc) a.desc = "local · default";
+    if (c === chat()) renderSubTabs();
+    if (G.view === "workloads") renderWorkloads();
+    // flush events that arrived before the tool_use
+    if (c.localBuf && c.localBuf.length) {
+      const rest = [];
+      c.localBuf.forEach((p) => {
+        if (a.task && p.task === a.task && a.lstate !== "finished") applyLocalAgent(c, a, p);
+        else rest.push(p);
+      });
+      c.localBuf = rest;
+    }
+    return a;
+  }
+
+  function findLocalAgent(c, p) {
+    if (p.runId && c.localRuns && c.localRuns[p.runId] && c.agents[c.localRuns[p.runId]]) return c.agents[c.localRuns[p.runId]];
+    const cands = c.agentOrder.map((aid) => c.agents[aid]).filter((a) => a && a.local && a.lstate !== "finished" && a.status === "running").reverse();
+    return cands.find((a) => a.task && a.task === p.task) || cands.find((a) => !a.lrun) || cands[0] || null;
+  }
+
+  function localLine(a, cls, html) {
+    const d = document.createElement("div");
+    d.className = "local-line " + cls;
+    d.innerHTML = html;
+    turnEl(a.T).appendChild(d);
+    scrollDown(a.T);
+  }
+
+  function applyLocalAgent(c, a, p) {
+    if (p.runId) {
+      (c.localRuns = c.localRuns || {})[p.runId] = a.id;
+      a.lrun = p.runId;
+    }
+    const detail = String(p.detail || "");
+    switch (p.kind) {
+      case "start":
+        localLine(a, "start", '<span class="badge-local">local</span> <span dir="ltr">' + esc(p.name || "") + "</span>" +
+          (detail ? '<div class="ltask" dir="' + textDir(detail) + '">' + esc(detail) + "</div>" : ""));
+        break;
+      case "tool":
+        localLine(a, "tool", '<span class="lic">🔧</span> <span class="lname" dir="ltr">' + esc(p.name || "") + "</span> " +
+          '<span class="ldet" dir="ltr">' + esc(detail) + "</span>");
+        break;
+      case "text": {
+        const d = document.createElement("div");
+        d.className = "local-line text md";
+        d.innerHTML = markdown(detail);
+        turnEl(a.T).appendChild(d);
+        scrollDown(a.T);
+        break;
+      }
+      case "done":
+        if (detail) localLine(a, "done", '<span class="lic">✓</span> <span dir="' + textDir(detail) + '">' + esc(detail) + "</span>");
+        a.lstate = "finished";
+        if (a.status === "running") { a.status = "done"; a.ended = Date.now(); }
+        scheduleAutoClose(c, a);
+        break;
+      case "error":
+        localLine(a, "error", '<span class="lic">✗</span> <span dir="' + textDir(detail) + '">' + esc(detail) + "</span>");
+        a.lstate = "finished";
+        if (a.status === "running") { a.status = "error"; a.ended = Date.now(); }
+        break;
+    }
+    if (c === chat()) renderSubTabs();
+    if (G.view === "workloads") renderWorkloads();
+  }
+
+  function onLocalAgentEvent(p) {
+    const c = G.chats[p.chat] || chat();
+    if (!c || !p) return;
+    const a = findLocalAgent(c, p);
+    if (a) return applyLocalAgent(c, a, p);
+    (c.localBuf = c.localBuf || []).push(p);
+    if (c.localBuf.length > 200) c.localBuf.shift();
   }
 
   function resultText(content) {
@@ -652,6 +763,12 @@
 
   function setToolResult(c, id, t, isError, content) {
     const name = t.name, input = t.input || {}, text = resultText(content);
+    if (name === "ExitPlanMode") {
+      // The plugin denies this tool on purpose (the plan card replaces it); no red failure row.
+      t.el.classList.remove("running");
+      t.el.classList.add("done");
+      return;
+    }
     let html;
     if (isError) html = previewLines(text.replace(/<\/?tool_use_error>/g, "").trim() || "Error", 4);
     else if (name === "Edit" || name === "MultiEdit" || name === "Write") {
@@ -683,6 +800,17 @@
       const a = c.agents[id];
       a.status = isError ? "error" : "done";
       a.ended = Date.now();
+      scheduleAutoClose(c, a);
+      if (c === chat()) renderSubTabs();
+      if (G.view === "workloads") renderWorkloads();
+    } else if (name === LOCAL_AGENT_TOOL && c.agents[id]) {
+      const a = c.agents[id];
+      a.lstate = "finished";
+      if (a.status === "running") {
+        a.status = isError ? "error" : "done";
+        a.ended = Date.now();
+      }
+      scheduleAutoClose(c, a);
       if (c === chat()) renderSubTabs();
       if (G.view === "workloads") renderWorkloads();
     }
@@ -760,6 +888,7 @@
 
   function permAct(card, action) {
     if (!card || card.classList.contains("resolved")) return;
+    if (card.classList.contains("plan-card")) return planAct(card, action);
     const reason = (card.querySelector(".reason") || {}).value || "";
     toIde({ type: "permission", id: card.dataset.id, action, reason });
   }
@@ -768,7 +897,88 @@
     const c = chat();
     if (!c) return null;
     const ids = Object.keys(c.perms);
-    return ids.length ? c.perms[ids[0]] : null;
+    if (ids.length) return c.perms[ids[0]];
+    const pid = Object.keys(c.plans).find((k) => !c.plans[k].classList.contains("resolved"));
+    return pid ? c.plans[pid] : null;
+  }
+
+  // ==================================================================== plan card (ExitPlanMode)
+  function showPlanCard(c, id, input) {
+    const card = document.createElement("div");
+    card.className = "perm plan-card";
+    card.tabIndex = 0;
+    card.dataset.id = id;
+    const plan = String(input.plan || "");
+    const opts = [
+      ["approveEdits", tr("Approve and run (auto-accept edits)", "تأیید و اجرا (پذیرش خودکار ویرایش‌ها)")],
+      ["approveAsk", tr("Approve and run (ask for each edit)", "تأیید و اجرا (برای هر ویرایش بپرس)")],
+      ["keep", tr("Keep planning", "ادامهٔ برنامه‌ریزی")],
+    ];
+    card.innerHTML = '<div class="ptitle"></div><div class="pbody" dir="auto"></div>' +
+      '<div class="opts">' + opts.map((o, i) => '<button class="opt' + (i === 0 ? " sel" : "") + '" data-perm="' + o[0] + '">' +
+        '<span class="cur">❯</span><span class="num">' + (i + 1) + ".</span><span></span></button>").join("") + "</div>" +
+      '<input class="reason" dir="' + uiDir() + '">' +
+      '<div class="hint"></div>';
+    card.querySelector(".ptitle").textContent = tr("Plan", "برنامه");
+    card.querySelector(".pbody").innerHTML = markdown(plan);
+    card.querySelectorAll(".opt").forEach((b, i) => (b.lastChild.textContent = opts[i][1]));
+    card.querySelector(".reason").placeholder = tr("(optional) Feedback or changes to the plan…", "(اختیاری) بازخورد یا تغییرات برنامه…");
+    card.querySelector(".hint").textContent = tr("Keys 1/2/3 or ↑↓ and Enter · Esc to keep planning", "کلیدهای ۱/۲/۳ یا ↑↓ و Enter · Esc برای ادامهٔ برنامه‌ریزی");
+    c.plans[id] = card;
+    const t = c.tools[id];
+    const T = t ? t.T : c.main;
+    if (t) t.el.after(card);
+    else turnEl(T).appendChild(card);
+    c.statusText = tr("Waiting for your review of the plan…", "منتظر بررسی برنامه توسط شما…");
+    if (c === chat()) {
+      renderSubTabs();
+      setStatus(c.statusText);
+      scrollDown(T, true);
+      if (!inputEl.value.trim()) card.focus();
+    }
+  }
+
+  function planAct(card, action) {
+    const c = chat();
+    if (!c || card.classList.contains("resolved") || c.plans[card.dataset.id] !== card) return;
+    const reasonEl = card.querySelector(".reason");
+    const fb = (reasonEl.value || "").trim();
+    let text, mode, outcome;
+    if (action === "keep" || action === "deny") {
+      if (!fb) return reasonEl.focus();
+      text = "Revise the plan: " + fb;
+      mode = "plan";
+      outcome = tr("Asked Claude to revise the plan", "درخواست بازنگری برنامه");
+    } else {
+      text = "Approved. Implement the plan." + (fb ? "\n\n" + fb : "");
+      mode = action === "approveEdits" ? "acceptEdits" : "default";
+      outcome = action === "approveEdits" ? tr("Approved (auto-accept edits)", "تأیید شد (پذیرش خودکار ویرایش‌ها)")
+        : tr("Approved (ask for each edit)", "تأیید شد (برای هر ویرایش بپرس)");
+    }
+    card.classList.add("resolved");
+    const o = document.createElement("div");
+    o.className = "outcome " + (action === "keep" || action === "deny" ? "denied" : "allowed");
+    o.innerHTML = '<span class="elbow">⎿</span><span></span>';
+    o.lastChild.textContent = outcome;
+    card.appendChild(o);
+    const act = { text, mode, agent: mode !== "plan" };
+    if (c.busy) {
+      c.pendingPlan = act;
+      chatStatus(c, tr("Working…", "در حال کار…"));
+    } else runPlanAction(c, act);
+    renderSubTabs();
+  }
+
+  function runPendingPlan(c) {
+    const act = c.pendingPlan;
+    c.pendingPlan = null;
+    if (act) runPlanAction(c, act);
+  }
+
+  function runPlanAction(c, act) {
+    if (c.id !== G.active) activate(c.id); // send() works on the active chat
+    setChatMode(act.agent ? "agent" : "plan", false); // this chat only; the default stays as the user set it
+    send(act.text, act.mode);
   }
 
   function permKey(card, e) {
@@ -980,6 +1190,10 @@
       if (x.type === "text" && !streamed) newTextBlock(T).innerHTML = markdown(x.text || "");
       else if (x.type === "tool_use") {
         addTool(c, T, x.id, x.name, x.input);
+        if (x.name === "ExitPlanMode" && x.id && x.input && !c.plans[x.id]) {
+          showPlanCard(c, x.id, x.input);
+          return;
+        }
         const lbl = toolLabel(x.name);
         chatStatus(c, lbl ? tr(lbl + "…", "در حال " + lbl + "…") : tr("Running " + x.name + "…", "در حال اجرای " + x.name + "…"));
       }
@@ -1070,7 +1284,6 @@
   const MODES_I18N = [
     ["default", "Ask every time", "هر بار بپرس", "Asks permission for every edit and command", "برای هر ویرایش و دستور اجازه گرفته می‌شود"],
     ["acceptEdits", "Auto-accept edits", "پذیرش خودکار ویرایش‌ها", "Edits files without asking; commands still ask", "ویرایش فایل‌ها بدون پرسش؛ دستورها با پرسش"],
-    ["plan", "Plan mode", "حالت برنامه‌ریزی", "Read and plan only; no changes are made", "فقط بررسی و برنامه؛ هیچ تغییری اعمال نمی‌شود"],
     ["bypassPermissions", "Bypass permissions", "بدون محدودیت", "Everything without asking (dangerous — Guard is off too)", "همه چیز بدون پرسش (خطرناک — محافظ هم کار نمی‌کند)"],
     ["dontAsk", "Don't ask", "نپرس", "Anything that needs permission is denied automatically", "هر چه نیاز به اجازه دارد خودکار رد می‌شود"],
     ["auto", "Auto", "خودکار", "Claude decides about permissions itself", "Claude خودش دربارهٔ اجازه‌ها تصمیم می‌گیرد"],
@@ -1103,12 +1316,37 @@
   const EFFORTS = [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 
   function setMode(m, notify) {
+    if (m === "plan") {
+      // Old setting: plan is now a per-chat mode, the permission mode falls back to "default".
+      const pc = chat();
+      if (pc) setChatMode("plan", false);
+      m = "default";
+      notify = true;
+    }
     G.permissionMode = m || "default";
     const e = modes().find((x) => x[0] === G.permissionMode) || modes()[0];
     const lbl = $("ddMode").querySelector(".lbl");
     lbl.textContent = e[1];
     lbl.className = "lbl " + e[0];
     if (notify) toIde({ type: "setMode", value: G.permissionMode });
+  }
+  /** Chat mode of [c]: its own choice, or the default for chats that never picked one (c.chatMode == null). */
+  function modeOf(c) { return (c && c.chatMode) || G.chatMode; }
+  /** Plan | Agent selector of the current chat; `notify` also stores it as the default for new chats. */
+  function setChatMode(m, notify) {
+    m = m === "plan" ? "plan" : "agent";
+    const c = chat();
+    if (c) c.chatMode = m;
+    if (notify) G.chatMode = m;
+    renderChatMode();
+    if (notify) toIde({ type: "setChatMode", value: m });
+  }
+  /** Refreshes the selector label from the active chat without changing any mode. */
+  function renderChatMode() {
+    const m = modeOf(chat()) === "plan" ? "plan" : "agent";
+    const lbl = $("ddChatMode").querySelector(".lbl");
+    lbl.textContent = m === "plan" ? tr("Plan", "برنامه") : tr("Agent", "عامل");
+    lbl.className = "lbl " + m;
   }
   function setModel(m, notify) {
     G.model = m || "";
@@ -1126,6 +1364,46 @@
   function setGuardUi() {
     $("btnGuard").classList.toggle("on", G.guardEnabled);
     $("btnGuard").title = tr("Guard: " + (G.guardEnabled ? "on" : "off"), "محافظ (Guard): " + (G.guardEnabled ? "فعال" : "غیرفعال"));
+  }
+  function setGatewayUi() {
+    const g = G.gateway, b = $("btnGateway");
+    b.classList.toggle("on", !!g.enabled);
+    b.querySelector(".lbl").textContent = g.enabled ? "GW" : "";
+    b.title = !g.configured
+      ? tr("Gateway: set the base URL in Settings first", "Gateway: ابتدا آدرس پایه را در تنظیمات وارد کنید")
+      : g.enabled
+        ? tr("Gateway: on (" + g.host + ") · click to use the Claude Code login", "Gateway: فعال (" + g.host + ") · برای ورود Claude Code کلیک کنید")
+        : tr("Gateway: off (Claude Code login) · click to use " + g.host, "Gateway: غیرفعال (ورود Claude Code) · برای استفاده از " + g.host + " کلیک کنید");
+  }
+  function setLocalAgentsUi() {
+    const g = G.localAgents, b = $("btnLocalAgents");
+    if (!b) return;
+    const names = (g.providers || []).map((x) => x.name).join(", ");
+    b.classList.toggle("on", !!g.enabled);
+    b.querySelector(".lbl").textContent = g.enabled ? "LA" : "";
+    b.title = !g.configured
+      ? tr("Local models: add a provider in Settings first", "مدل‌های لوکال: ابتدا یک provider در تنظیمات اضافه کنید")
+      : g.enabled
+        ? tr("Local sub-agents: on (" + names + ") · click to turn off", "زیرعامل‌های لوکال: فعال (" + names + ") · برای خاموش کردن کلیک کنید")
+        : tr("Local sub-agents: off · click to turn on (" + names + ")", "زیرعامل‌های لوکال: غیرفعال · برای روشن کردن کلیک کنید (" + names + ")");
+  }
+  function toggleLocalAgents() {
+    if (!G.localAgents.configured) {
+      const c = chat();
+      if (c) notice(c, null, tr("Add a local model provider (Ollama, LM Studio) in Settings › Tools › ClaudeAi.", "یک provider مدل لوکال (Ollama، LM Studio) را در Settings › Tools › ClaudeAi اضافه کنید."));
+      toIde({ type: "settings" });
+      return;
+    }
+    toIde({ type: "setLocalAgents", value: !G.localAgents.enabled });
+  }
+  function toggleGateway() {
+    if (!G.gateway.configured) {
+      const c = chat();
+      if (c) notice(c, null, tr("Set the gateway base URL and API key in Settings › Tools › ClaudeAi.", "آدرس پایه و کلید API مربوط به gateway را در Settings › Tools › ClaudeAi وارد کنید."));
+      toIde({ type: "settings" });
+      return;
+    }
+    toIde({ type: "setGateway", value: !G.gateway.enabled });
   }
 
   function renderCtx() {
@@ -1245,6 +1523,15 @@
   }
   function modeMenu(anchor) {
     showMenu(anchor, modes().map((m) => ({ label: m[1], desc: m[2], checked: G.permissionMode === m[0], onClick: () => setMode(m[0], true) })));
+  }
+  function chatModeMenu(anchor) {
+    const cur = modeOf(chat());
+    showMenu(anchor, [
+      { label: tr("Plan", "برنامه"), desc: tr("Claude reviews and proposes a plan first; nothing changes until you approve",
+        "Claude ابتدا بررسی و برنامه پیشنهاد می‌کند؛ تا تأیید شما چیزی تغییر نمی‌کند"), checked: cur === "plan", onClick: () => setChatMode("plan", true) },
+      { label: tr("Agent", "عامل"), desc: tr("Claude works directly, using the permission mode you picked",
+        "Claude مستقیم کار می‌کند، با حالت دسترسی‌ای که انتخاب کرده‌اید"), checked: cur !== "plan", onClick: () => setChatMode("agent", true) },
+    ]);
   }
   function effortMenu(anchor) {
     showMenu(anchor, EFFORTS.map((e) => ({ label: e[1], checked: G.effort === e[0], onClick: () => setEffort(e[0], true) })));
@@ -1871,13 +2158,19 @@
           G.projectPath = p.projectPath || "";
           document.querySelectorAll(".welcome .cwd").forEach((e) => (e.textContent = "cwd: " + G.projectPath));
           if (p.language && p.language !== G.lang) setLang(p.language, false);
+          if (p.chatMode) G.chatMode = p.chatMode === "plan" ? "plan" : "agent";
           setMode(p.permissionMode, false);
+          renderChatMode();
           setModel(p.model, false);
           setEffort(p.effort, false);
           if (p.shareSelection !== undefined) G.shareSelectionSetting = p.shareSelection;
           if (p.guardEnabled !== undefined) G.guardEnabled = p.guardEnabled;
           if (p.autoFollow !== undefined) G.autoFollow = p.autoFollow;
           setGuardUi();
+          if (p.gateway) G.gateway = p.gateway;
+          setGatewayUi();
+          G.localAgents = p.localAgents || { enabled: false, configured: false, providers: [] };
+          setLocalAgentsUi();
           document.body.classList.toggle("light", !p.dark);
           renderInfo();
           renderCtx();
@@ -1943,6 +2236,7 @@
             renderSubTabs();
             inputEl.focus();
           }
+          if (c.pendingPlan) runPendingPlan(c);
           break;
         case "permission":
           if (c) showPermission(c, p);
@@ -1979,6 +2273,34 @@
         case "git":
           G.git = p;
           if (G.view === "git") renderGit();
+          break;
+        case "gateway": {
+          const was = G.gateway.enabled;
+          G.gateway = p;
+          setGatewayUi();
+          const c = chat();
+          if (c && was !== p.enabled) {
+            notice(c, null, p.enabled
+              ? tr("Gateway on (" + p.host + "). The next message starts a new session.", "Gateway فعال شد (" + p.host + "). پیام بعدی یک session تازه شروع می‌کند.")
+              : tr("Gateway off: using the Claude Code login. The next message starts a new session.", "Gateway خاموش شد: از ورود Claude Code استفاده می‌شود. پیام بعدی یک session تازه شروع می‌کند."));
+          }
+          break;
+        }
+        case "localAgents": {
+          const was = G.localAgents.enabled;
+          G.localAgents = p;
+          setLocalAgentsUi();
+          const c = chat();
+          if (c && was !== p.enabled) {
+            const names = (p.providers || []).map((x) => x.name).join(", ");
+            notice(c, null, p.enabled
+              ? tr("Local sub-agents on: Claude can delegate subtasks to " + names + ". Applies from the next message.", "زیرعامل‌های لوکال فعال شد: Claude می‌تواند زیرکارها را به " + names + " بسپارد. از پیام بعدی اعمال می‌شود.")
+              : tr("Local sub-agents off. Applies from the next message.", "زیرعامل‌های لوکال خاموش شد. از پیام بعدی اعمال می‌شود."));
+          }
+          break;
+        }
+        case "localAgent":
+          onLocalAgentEvent(p);
           break;
         case "guard":
           G.guard = p;
@@ -2031,11 +2353,13 @@
   };
 
   // ==================================================================== user input
-  function send(text) {
+  function send(text, modeOverride) {
     text = (text || "").trim();
     const c = chat();
     if (!text || !c || c.busy) return;
     if (text === "/clear" || text === "/new") return clearChat(c);
+    const viewed = c.viewAgent && c.agents[c.viewAgent];
+    if (viewed && viewed.closePending) { viewed.closePending = false; viewed.hidden = true; }
     c.viewAgent = null;
     addUser(c.main, text);
     if (!c.title) c.title = text.replace(/\s+/g, " ").slice(0, 60);
@@ -2045,7 +2369,10 @@
     refreshChatUi();
     closeMention();
     closeSlash();
-    toIde({ type: "send", chat: c.id, text, shareContext: c.shareCtx });
+    const msg = { type: "send", chat: c.id, text, shareContext: c.shareCtx };
+    const mode = modeOverride || (modeOf(c) === "plan" ? "plan" : "");
+    if (mode) msg.mode = mode;
+    toIde(msg);
   }
 
   function autoGrow() {
@@ -2101,7 +2428,7 @@
     }
     if (e.key === "Tab" && e.shiftKey) {
       e.preventDefault();
-      const cycle = ["default", "acceptEdits", "plan", "bypassPermissions"];
+      const cycle = ["default", "acceptEdits", "bypassPermissions"];
       return setMode(cycle[(cycle.indexOf(G.permissionMode) + 1) % cycle.length], true);
     }
     const card = firstPendingCard();
@@ -2164,6 +2491,7 @@
     ["#input", "placeholder", "Ask Claude, or type / for commands and @ for files", "از Claude بپرسید، یا / برای دستورها و @ برای فایل‌ها"],
     ["#btnAttach", "title", "Add files, folders or images", "افزودن فایل، پوشه یا تصویر"],
     ["#ddModel", "title", "Model", "مدل"],
+    ["#ddChatMode", "title", "Chat mode: Plan or Agent", "حالت گفتگو: برنامه یا عامل"],
     ["#ddMode", "title", "Permission mode (Shift+Tab)", "حالت دسترسی (Shift+Tab)"],
     ["#ddEffort", "title", "Effort", "میزان تلاش (effort)"],
     ["#btnLang", "title", "Language (English / فارسی)", "زبان (فارسی / English)"],
@@ -2188,9 +2516,12 @@
     autoGrow();
     document.querySelectorAll(".welcome-wrap").forEach(fillWelcome);
     setMode(G.permissionMode, false);
+    renderChatMode();
     setModel(G.model, false);
     setEffort(G.effort, false);
     setGuardUi();
+    setGatewayUi();
+    setLocalAgentsUi();
     guardTabCount(G.guard);
     // Views that build their skeleton once are rebuilt in the new language on the next render.
     skillsBuilt = guardBuilt = logBuilt = false;
@@ -2236,6 +2567,8 @@
   $("btnSearch").addEventListener("click", openSearch);
   $("btnGit").addEventListener("click", () => switchView("git"));
   $("btnGuard").addEventListener("click", () => switchView("guard"));
+  $("btnGateway").addEventListener("click", toggleGateway);
+  $("btnLocalAgents").addEventListener("click", toggleLocalAgents);
   const menuBtn = (id, fn) => $(id).addEventListener("click", (e) => {
     e.stopPropagation();
     if (menuAnchor === e.currentTarget) return closeMenu();
@@ -2245,6 +2578,7 @@
   menuBtn("btnMore2", moreMenu);
   menuBtn("btnAttach", attachMenu);
   menuBtn("ddModel", modelMenu);
+  menuBtn("ddChatMode", chatModeMenu);
   menuBtn("ddMode", modeMenu);
   menuBtn("ddEffort", effortMenu);
   menuBtn("btnLang", langMenu);
@@ -2269,6 +2603,9 @@
 
   function showAgent(c, aid) {
     if (aid && !c.agents[aid]) return alertNotice(tr("This subagent tab was removed.", "این تب زیرعامل حذف شده است."));
+    const prev = c.viewAgent && c.agents[c.viewAgent];
+    if (prev && prev.id !== aid && prev.closePending) { prev.closePending = false; prev.hidden = true; }
+    if (aid) { c.agents[aid].hidden = false; c.agents[aid].closePending = false; }
     c.viewAgent = aid || null;
     switchView("chat");
     refreshChatUi();
